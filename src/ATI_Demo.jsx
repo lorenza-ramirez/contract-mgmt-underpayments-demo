@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LineChart, Line, CartesianGrid, ReferenceLine } from "recharts";
-import { Trash2, FileUp, Pencil, Lock, Upload, FileText, ChevronRight, ChevronDown, Check, CheckCircle2, AlertTriangle, X, Search, Sparkles, Send, Clock, Link2, Loader2, Info, Receipt, BarChart3, Circle, PanelLeft, Bell, Mic, BookOpen, Settings, HelpCircle, Download, Plus, ThumbsUp, ThumbsDown, ZoomIn, ZoomOut, ArrowUp, ArrowRight, SkipForward, ListChecks, SlidersHorizontal, ListFilter, ChevronUp, ChevronLeft, Printer, Maximize2, History, UserPlus, TrendingDown, Ban, ArrowLeftRight, CircleHelp, Calendar, RefreshCw, Share2, ArrowDown, ShieldPlus, Lightbulb, Wrench } from "lucide-react";
+import { ExternalLink, MoreHorizontal, FileDown, Pause, ArrowLeft, PanelRightClose, PanelRightOpen, PanelLeftClose, PanelLeftOpen, Braces, FlaskConical, Copy, Globe, Building2, GripVertical, Play, Sigma, ClipboardPlus, LogIn, NotebookText, LayoutGrid, Layers, Percent, Scissors, Hash, CalendarClock, MapPin, ArrowDownWideNarrow, ListX, Code, Shield, BadgeCheck, FilePen, Newspaper, ReceiptText, Eye, Zap, Scale, Workflow, MessageSquare, ListOrdered, Gauge, MessagesSquare, CalendarDays, Users, Inbox, Activity, ClipboardList, Home, LayoutDashboard, TrendingUp, Landmark, FileBarChart, FileSpreadsheet, CalendarCheck, CalendarPlus, ShieldCheck, Headphones, Bot, FileSearch, Banknote, UserRound, ScrollText, Database, CircleCheck, Pill, ClipboardCheck, Trash2, FileUp, Pencil, Lock, Upload, FileText, ChevronRight, ChevronDown, Check, CheckCircle2, AlertTriangle, X, Search, Sparkles, Send, Clock, Link2, Loader2, Info, Receipt, BarChart3, Circle, PanelLeft, Bell, Mic, BookOpen, Settings, HelpCircle, Download, Plus, ThumbsUp, ThumbsDown, ZoomIn, ZoomOut, ArrowUp, ArrowRight, SkipForward, ListChecks, SlidersHorizontal, ListFilter, ChevronUp, ChevronLeft, Printer, Maximize2, History, UserPlus, TrendingDown, Ban, ArrowLeftRight, CircleHelp, Calendar, RefreshCw, Share2, ArrowDown, ShieldPlus, Lightbulb, Wrench } from "lucide-react";
+import * as XLSX from "xlsx";
 
 /* ============================================================
    ATI DEMO, Mock B: Contract management and underpayment engine
@@ -25,7 +26,7 @@ const num = (v) => (v === null || v === undefined || v === "" || isNaN(Number(v)
 const rng32 = (a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 
 /* ---------- reference data ---------- */
-const CPT = { "97110": "Therapeutic exercise", "97140": "Manual therapy", "97530": "Therapeutic activities", "97112": "Neuromuscular re-education", "97161": "PT evaluation, low complexity" };
+const CPT = { "97110": "Therapeutic exercise", "97140": "Manual therapy", "97530": "Therapeutic activities", "97112": "Neuromuscular re-education", "97161": "PT evaluation, low complexity", "97010": "Hot or cold packs", "97750": "Functional capacity evaluation", "97545": "Work hardening, first 2 hours", "97546": "Work hardening, each additional hour" };
 const CPT_LIST = Object.keys(CPT);
 const CHARGE = { "97110": 85, "97140": 80, "97530": 95, "97112": 90, "97161": 210 };
 const FS_CASCADIA = { "97110": 42, "97140": 39.5, "97530": 48, "97112": 46, "97161": 138 };
@@ -128,6 +129,8 @@ const MORE_CONTRACTS = [
     feeSchedules: { P: FS_SCENARIO },
     terms: [
       { section: "5.2", category: "Rate", summary: "Multiple procedure payment reduction: the unit with the highest practice-expense RVU is paid in full, and the practice-expense portion of every other eligible unit is cut 50%, using the 2025 CMS method.", when: "A visit has more than one MPPR-eligible unit", then: "Cut 50% of the practice-expense portion of secondary units", source: "" },
+      { section: "5.3", category: "Rate", summary: "Services furnished in whole or in part by a physical or occupational therapy assistant (modifier CQ or CO) are paid at 85% of the rate after the multiple procedure reduction.", when: "A claim line has modifier CQ or CO", then: "Pay 85% of the rate (15% reduction), after the multiple procedure reduction", source: "" },
+      { section: "5.4", category: "Rate", summary: "Medicare sequestration: Medicare's payment is reduced 2% of its 80% share (1.6% of the allowed amount). Patient coinsurance is not reduced.", when: "A Medicare claim is paid", then: "Reduce Medicare's payment by 2% of its 80% share", source: "" },
       appealTerm("10.1", 120, "Pioneer"),
     ],
   }, { file: "Pioneer_Senior_Health_Agreement_2026.pdf", uploaded: "Dec 2025" }),
@@ -312,12 +315,12 @@ const PATTERN = {
   pta: { prob: 0.74, short: "PTA rate cut applied", carc: "CO-45" },
   bundling: { prob: 0.31, short: "Payer edit on 97530", carc: "CO-97" },
 };
-function derive(claim, contracts, ruleOn, appeals) {
+function derive(claim, contracts, ruleOn, appeals, provOff) {
   const contract = contracts.find((c) => c.id === claim.contractId) || null;
   const d = { ...claim, contract, status: "no_contract", expected: null, variance: 0, lineExp: [], deadline: null, daysLeft: null, prob: 0, recover: 0, level: "", reason: "", appeal: appeals[claim.id] || null };
   if (!contract) return d;
-  d.lineExp = expectedLines(claim, contract, ruleOn);
-  d.expected = r2(d.lineExp.reduce((s, x) => s + (x || 0), 0));
+  if (SCENARIO_OF[contract.id]) { const pr = priceWithProvisions(claim, contract, provOff); d.lineExp = pr.lines; d.expected = pr.final; d.trace = pr; }
+  else { const pr = priceLegacy(claim, contract, ruleOn, provOff); d.lineExp = pr.lines; d.expected = r2(pr.lines.reduce((s, x) => s + (x || 0), 0)); if (pr.extra.length) d.trace = pr.trace; }
   const v = r2(d.expected - claim.paid);
   d.status = v >= 0.01 ? "underpaid" : "ok";
   d.deadline = addDays(claim.remitDate, contract.disputeDays || 180);
@@ -332,6 +335,7 @@ function derive(claim, contracts, ruleOn, appeals) {
     if (claim.pattern === "escalator") d.reason = `Section ${esc ? esc.section : "4.3"} raises the contracted rate ${contract.escalatorPct}% from ${fmtDate(contract.escalatorStart)}. The payer paid the 2025 rate.`;
     else if (claim.pattern === "pta") d.reason = `Contract pays PTA services at 100% of the rate. The payer reduced CQ lines to 85%.`;
     else if (claim.pattern === "bundling") d.reason = "The payer denied 97530 with a bundling edit (CO-97). The contract is silent on bundling, so this is a policy dispute.";
+    else if (SCEN_PATTERN[claim.pattern]) d.reason = SCEN_PATTERN[claim.pattern].reason(d, contract);
     else d.reason = "Paid amount is below the contracted rate.";
   }
   return d;
@@ -339,7 +343,10 @@ function derive(claim, contracts, ruleOn, appeals) {
 
 /* ---------- AI calls ---------- */
 let LAST_AI_ERROR = "";
+/* Sample contracts are read from the cached extraction, so loading them never calls the AI. */
+let AI_HOLD = 0;
 async function callAI(system, content) {
+  if (AI_HOLD > 0) throw new Error("Sample contracts use the cached extraction");
   // In this repo the browser never holds an API key: requests go to the serverless function in /api/ai.js
   try {
     const r = await fetch("/api/ai", {
@@ -791,7 +798,58 @@ function ruleEffect(c, t) {
   return "";
 }
 const sentence = (s) => { const x = String(s || "").trim().replace(/\.$/, ""); return x ? x.charAt(0).toUpperCase() + x.slice(1) : x; };
+/* Manual provision editing in the contract review (no AI). Opens in the third column next to a tab back to the contract PDF. */
+const specFromTerm = (t, c) => {
+  if (t.calcSpec) return { conds: t.calcSpec.conds.map((x) => ({ ...x })), match: t.calcSpec.match || "ALL", calc: { kind: t.calcSpec.calc.kind, value: String(t.calcSpec.calc.value ?? "") } };
+  const tr = termAsRule(t, c, 0);
+  const calc = { kind: tr.calc.kind, value: String(tr.calc.value ?? "") };
+  const conds = tr.conds.filter((x) => x.field !== "Plan").map((x) => ({ ...x }));
+  /* bring over the condition that the wording implies, so editing keeps it */
+  if (calc.kind === "mod" && !conds.some((x) => x.field === "Modifier")) conds.push({ field: "Modifier", op: "is any of", value: "CQ, CO" });
+  if (calc.kind === "esc" && c.escalatorStart && !conds.some((x) => x.field === "Date of service")) conds.push({ field: "Date of service", op: "is on or after", value: c.escalatorStart });
+  return { conds, match: "ALL", calc };
+};
+function ProvEditPanel({ term, contract, onChange, onSave, onCancel }) {
+  const spec = specFromTerm(term, contract);
+  const write = (next, extra = {}) => {
+    const r = { conds: next.conds, match: next.match, calc: next.calc, scope: contract.id, type: "provisions" };
+    const sn = ruleSentence(r, [contract]);
+    onChange({ calcSpec: { match: next.match, conds: next.conds.filter((x) => x.field && x.op), calc: { kind: next.calc.kind, value: Number(next.calc.value) || 0 } }, when: sn.when, then: sn.then, category: next.calc.kind === "appeal" ? "Appeals" : "Rate", ...extra });
+  };
+  const setCond = (i, patch) => write({ ...spec, conds: spec.conds.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+  const k = CALC_KINDS.find((x) => x[0] === spec.calc.kind);
+  return (
+    <div className="pe">
+      <div className="pe-b">
+        <DsField label="Name" value={term.title || ruleTitle(contract, term)} onChange={(v) => onChange({ title: v })} />
+        <DsField label="Explanation of provision" type="area" rows={3} value={term.summary || ""} onChange={(v) => onChange({ summary: v })} />
+        <div className="pe-h">Conditions</div>
+        <div className="pb-if"><span>If</span><span className="seg sm" role="group" aria-label="Match">{["ALL", "ANY"].map((m) => <button key={m} type="button" className={spec.match === m ? "on" : ""} aria-pressed={spec.match === m} onClick={() => write({ ...spec, match: m })}>{m}</button>)}</span><span>conditions are satisfied</span></div>
+        <div className="muted small">Always limited to {contract.masterPayer} plans.</div>
+        {spec.conds.map((x, i) => (
+          <div key={i} className="pe-cr">
+            <DsField label="Condition" type="select" value={x.field} onChange={(v) => setCond(i, { field: v })} options={[["", "Choose a field"], ...COND_FIELDS.provisions.map((f) => [f, f])]} />
+            <DsField label="Operator" type="select" value={x.op} disabled={!x.field} onChange={(v) => setCond(i, { op: v })} options={[["", "Choose"], ...COND_OPS.map((o) => [o, o])]} />
+            <DsField label="Value" value={x.value} disabled={!x.op} onChange={(v) => setCond(i, { value: v })} />
+            <button className="icon" aria-label={"Delete condition " + (i + 1)} onClick={() => write({ ...spec, conds: spec.conds.filter((_, j) => j !== i) })}><Trash2 size={16} /></button>
+          </div>
+        ))}
+        <DsBtn kind="tertiary" className="pe-add" prefix={<Plus size={16} />} onClick={() => write({ ...spec, conds: [...spec.conds, { field: "", op: "", value: "" }] })}>Condition</DsBtn>
+        <div className="pe-h">Calculation</div>
+        <div className="fxg">
+          <DsField label="Calculation" type="select" value={spec.calc.kind} onChange={(v) => write({ ...spec, calc: { ...spec.calc, kind: v } })} options={CALC_KINDS.map((x) => [x[0], x[1]])} />
+          <DsField label={"Value (" + (k ? k[2] : "") + ")"} value={spec.calc.value} onChange={(v) => write({ ...spec, calc: { ...spec.calc, value: v.replace(/[^\d.]/g, "") } })} />
+        </div>
+        <div className="pe-h">Effective dates</div>
+        <EffDates noLabel t={term} contract={contract} onChange={onChange} />
+      </div>
+      <div className="pe-f"><span className="muted small grow">Changes show on the card as you type.</span><DsBtn kind="tertiary" onClick={onCancel}>Cancel</DsBtn><DsBtn kind="primary" onClick={onSave}>Save</DsBtn></div>
+    </div>
+  );
+}
+
 function ruleTitle(c, t) {
+  if (t.title) return t.title;
   if (t.ruleKey === "escalator") return `Apply the ${c.escalatorPct}% annual escalator`;
   if (t.ruleKey === "pta") return `Pay PTA services at ${c.ptaPct}% of the rate`;
   if (t.category === "State") return "Check the state requirement on each claim line";
@@ -902,6 +960,17 @@ function mathOf(c, t, base) {
     const p = pctIn(t.then) || (c.ptaPct != null ? c.ptaPct : pctIn(t.summary)) || 85;
     return { lead: ["When ", "Modifier CQ/CO", " is present on the claim line, pay ", `${p}%`, " of the ", "Base rate", "."], f: `f(No. of units) = No. of units × Base rate × ${(p / 100).toFixed(2)}`, where: base != null ? `Base rate = ${fmt(base)} / unit, Adjusted unit rate = ${fmt(r2((base * p) / 100))} / unit` : `Base rate = the contracted rate for the line` };
   }
+  if (/paid a flat|flat \$[\d.]+ per visit|flat rate per visit/i.test(txt) && !/carved out|carve/i.test(txt)) {
+    const r = (txt.match(/\$(\d+(?:\.\d+)?)/) || [])[1];
+    return { lead: ["Pay the ", "Visit rate", " once for the visit, whatever codes or units are billed."], f: "f(Visit) = Visit rate", where: `Visit rate = ${r ? "$" + Number(r).toFixed(2) : "the flat rate"} per visit` };
+  }
+  if (/sequestration/i.test(txt)) {
+    return { lead: ["Medicare pays its 80% ", "Medicare share", " of the allowed amount, then cuts it by the ", "Sequestration rate", ". Patient coinsurance is not reduced."], f: "f(Allowed) = Allowed × (1 − 0.80 × Sequestration rate)", where: "Sequestration rate = 2% (0.02), Effective cut = 1.6% of allowed" };
+  }
+  if (/contracted base rate|up to billed charges/i.test(txt)) {
+    const r = (txt.match(/\$(\d+(?:\.\d+)?)/) || [])[1];
+    return { lead: ["Pay the ", "Contracted rate", " for each unit, up to the ", "Billed", " charges."], f: "f(Billed, No. of units) = min(Billed, Contracted rate × No. of units)", where: `Contracted rate = ${r ? "$" + Number(r).toFixed(2) : "the contracted rate"} / unit` };
+  }
   if (/lower|whichever|\bcap/i.test(txt) && /\$\d/.test(txt)) {
     const cap = (txt.match(/\$(\d+(?:\.\d+)?)/) || [])[1];
     return { lead: ["Cap the ", "Sum of visit lines", " at the ", "Visit cap", " per date of service."], f: "f(Sum of visit lines) = min(Sum of visit lines, Visit cap)", where: `Sum of visit lines = Σ (Line rate × No. of units), Visit cap = $${cap}` };
@@ -949,12 +1018,13 @@ function termInfo(name, ctx) {
   const n = String(name).toLowerCase();
   const c = ctx.contract || {}, r = ctx.row, b = ctx.base;
   const cpt = r ? (r.cpt === "All PT codes" ? "the visit" : "CPT " + r.cpt) : "each line";
+  if (/^billed$/.test(n)) return { sym: "B", desc: "Charges billed on the claim line. The payer never pays more than this.", value: null };
   if (/contracted rate|base rate/.test(n)) return { sym: "R", desc: `Contracted unit rate for ${cpt} before this adjustment.`, value: b != null ? `R = ${fmt(b)}` : null };
   if (/escalator/.test(n)) return { sym: "e", desc: "Yearly increase written in the contract, applied on each anniversary.", value: c.escalatorPct ? `e = ${c.escalatorPct}% (${(c.escalatorPct / 100).toFixed(3)})` : null };
   if (/modifier|cq/.test(n)) return { sym: "CQ", desc: "Claim-line modifier for services delivered in whole or in part by a PTA or OTA.", value: null };
   if (/sum of visit/.test(n)) return { sym: "Σ", desc: "Total of every line on the visit, each at its line rate times its units.", value: null };
   if (/visit cap/.test(n)) return { sym: "C", desc: "Most the payer pays for one visit under this provision.", value: null };
-  if (/visit rate/.test(n)) return { sym: "V", desc: "Flat amount paid once per visit, whatever codes are billed.", value: null };
+  if (/visit rate/.test(n)) return { sym: "V", desc: "Flat amount paid once per visit, whatever codes or units are billed.", value: null };
   if (/carved/.test(n)) return { sym: "K", desc: "Codes priced at their own rate instead of the visit rate.", value: null };
   if (/pe rvu/.test(n)) return { sym: "PE", desc: "Practice-expense relative value unit from the 2025 CMS table. It decides which unit is paid in full.", value: null };
   if (/practice-expense/.test(n)) return { sym: "P", desc: "Share of a unit's fee that covers practice expense, PE RVU divided by total RVU.", value: null };
@@ -1064,14 +1134,33 @@ function ProvisionAI({ term, contract, onApply, onClose }) {
   );
 }
 
+/* Effective dates for one provision (spec item 4: "Set new effective dates for each provision"). Blank means the contract's dates. */
+function effErr(start, end, c) {
+  if (start && end && start > end) return "Start must be on or before the end date";
+  if (c && ((start && c.effectiveStart && start < c.effectiveStart) || (end && c.effectiveEnd && end > c.effectiveEnd))) return "Outside the contract dates";
+  return "";
+}
+function EffDates({ t, contract, onChange, noLabel }) {
+  const s0 = t.start || "", e0 = t.end || "", err = effErr(s0, e0, contract);
+  const own = !!(t.start || t.end);
+  return (
+    <div className={"eff" + (err ? " err" : "")}>
+      {!noLabel && <span className="eff-k"><CalendarDays size={14} />Effective</span>}
+      <input type="date" aria-label="Provision start date" value={s0 || contract.effectiveStart || ""} onChange={(e) => onChange({ start: e.target.value === contract.effectiveStart ? "" : e.target.value })} />
+      <span className="muted">to</span>
+      <input type="date" aria-label="Provision end date" value={e0 || contract.effectiveEnd || ""} onChange={(e) => onChange({ end: e.target.value === contract.effectiveEnd ? "" : e.target.value })} />
+      {err ? <span className="eff-e">{err}</span> : own ? <button type="button" className="link small" onClick={() => onChange({ start: "", end: "" })}>Use contract dates</button> : <span className="muted small">Contract dates</span>}
+    </div>
+  );
+}
 function RvCard({ title, extra, actions, open, onToggle, children }) {
   return (
-    <section className={"rvc" + (open ? " open" : "")}>
-      <div className="rvc-h">
-        <button className="rvc-tg" aria-expanded={open} onClick={onToggle}>{open ? <ChevronUp size={18} /> : <ChevronDown size={18} />}<span className="rv-ht">{title}</span></button>
+    <section className={"pb-sec rvs" + (open ? " open" : "")}>
+      <div className="rvs-h">
+        <button type="button" className="pb-sh rvs-tg" aria-expanded={open} onClick={onToggle}><ChevronRight size={16} className={open ? "rot" : ""} aria-hidden="true" />{title}</button>
         {extra}<span className="grow" />{actions}
       </div>
-      {open && <div className="rvc-b">{children}</div>}
+      {open && <div className="pb-in rvs-b">{children}</div>}
     </section>
   );
 }
@@ -1153,38 +1242,38 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
 
   return (
     <>
-      {am && (
-        <div className="amban" role="region" aria-label="Amendment changes">
-          <div className="amban-h"><ArrowLeftRight size={18} /><span><span className="incban-t">{am.diffs.length ? `Amendment changes: ${am.diffs.length} detected against ${contract.number} v${contract.version || 1}` : "No changes detected"}</span>
-            <span className="incban-d">{am.diffs.length ? `Keep or discard each change. Kept changes are saved as v${(contract.version || 1) + 1}${am.reason ? ` with the reason "${am.reason}"` : ""}; the base contract is not duplicated.` : `Athelas AI could not compare this file in the demo. Any edits you make below are saved as v${(contract.version || 1) + 1}.`}</span></span></div>
-          {am.diffs.map((d) => {
-            const keep = am.keep[d.id] !== false;
-            return (
-              <div key={d.id} className={"amrow" + (keep ? "" : " off")}>
-                <button className="amrow-l" onClick={() => point(d.source, 0, { rowId: d.rowId, termId: d.termId })} title="Show it in the amendment">
-                  <span className="b">{d.label}</span><span className="amrow-v"><s>{d.from}</s><ArrowRight size={14} /><span>{d.to}</span></span>
-                </button>
-                <div className="seg sm" role="group" aria-label={"Keep or discard " + d.label}>
-                  <button className={keep ? "on" : ""} aria-pressed={keep} onClick={() => setKeep(d.id, true)}>Keep</button>
-                  <button className={!keep ? "on" : ""} aria-pressed={!keep} onClick={() => setKeep(d.id, false)}>Discard</button>
+      <section className="bd-card pb-card rv-one" aria-label={"Contract " + (view.number || contract.number)}>
+        <div className="pb-ch rv-ch"><span className="rv-cn">{view.number || contract.number}</span>{am && <Chip tone="navy">{`v${contract.version || 1} to v${(contract.version || 1) + 1}`}</Chip>}<span className="grow" /><span className="muted small ellip rv-file" title={cur.name}>{cur.name}</span></div>
+        <div className="rv-alerts">
+        {am && (
+          <div className="amban" role="region" aria-label="Amendment changes">
+            <div className="amban-h"><ArrowLeftRight size={18} /><span><span className="incban-t">{am.diffs.length ? `Amendment changes: ${am.diffs.length} detected against ${contract.number} v${contract.version || 1}` : "No changes detected"}</span>
+              <span className="incban-d">{am.diffs.length ? `Keep or discard each change. Kept changes are saved as v${(contract.version || 1) + 1}${am.reason ? ` with the reason "${am.reason}"` : ""}; the base contract is not duplicated.` : `Athelas AI could not compare this file in the demo. Any edits you make below are saved as v${(contract.version || 1) + 1}.`}</span></span></div>
+            {am.diffs.map((d) => {
+              const keep = am.keep[d.id] !== false;
+              return (
+                <div key={d.id} className={"amrow" + (keep ? "" : " off")}>
+                  <button className="amrow-l" onClick={() => point(d.source, 0, { rowId: d.rowId, termId: d.termId })} title="Show it in the amendment">
+                    <span className="b">{d.label}</span><span className="amrow-v"><s>{d.from}</s><ArrowRight size={14} /><span>{d.to}</span></span>
+                  </button>
+                  <div className="seg sm" role="group" aria-label={"Keep or discard " + d.label}>
+                    <button className={keep ? "on" : ""} aria-pressed={keep} onClick={() => setKeep(d.id, true)}>Keep</button>
+                    <button className={!keep ? "on" : ""} aria-pressed={!keep} onClick={() => setKeep(d.id, false)}>Discard</button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+        )}
+        {nMiss > 0 && (
+          <button className="incban" onClick={firstMiss}>
+            <AlertTriangle size={18} />
+            <span><span className="incban-t">{nMiss} incomplete field{nMiss === 1 ? "" : "s"} need{nMiss === 1 ? "s" : ""} manual entry</span>
+              <span className="incban-d">Amber fields could not be read from the PDF. Click here to go to the first one.</span></span>
+          </button>
+        )}
         </div>
-      )}
-      {nMiss === 0 && !am && (
-        <div className="okban" role="status"><CheckCircle2 size={18} /><span><span className="incban-t">Contract read by Athelas AI</span><span className="incban-d">{allRows.length} rates and {terms.length} provisions extracted. Check them against the document before publishing.</span></span></div>
-      )}
-      {nMiss > 0 && (
-        <button className="incban" onClick={firstMiss}>
-          <AlertTriangle size={18} />
-          <span><span className="incban-t">{nMiss} incomplete field{nMiss === 1 ? "" : "s"} need{nMiss === 1 ? "s" : ""} manual entry</span>
-            <span className="incban-d">Amber-highlighted fields could not be parsed automatically from the PDF. Click any highlighted field or row to complete it before saving.</span></span>
-        </button>
-      )}
-
-      <RvCard title="Contract details" extra={am && <Chip tone="navy">{`v${contract.version || 1} to v${(contract.version || 1) + 1}`}</Chip>} open={secOpen.details} onToggle={() => tg("details")}>
+      <RvCard title="Contract details" open={secOpen.details} onToggle={() => tg("details")}>
         <label className="rv-f"><span>Payer / Agreement</span><input className="rv-in" value={e.payer != null ? e.payer : contract.masterPayer} onChange={(ev) => set((d) => ({ ...d, payer: ev.target.value }))} /></label>
         <div className="rv-2">
           <label className={"rv-f" + (missStart ? " miss" : "")}><span>Effective start</span><input ref={(el) => (refs.current.start = el)} className="rv-in" type="date" value={view.effectiveStart || ""} onChange={(ev) => set((d) => ({ ...d, start: ev.target.value }))} /></label>
@@ -1193,10 +1282,10 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
         <div className="rv-facs"><span className="muted">Facilities:</span>{facsOf(view).map((f) => <Chip key={f}>{f}</Chip>)}</div>
       </RvCard>
 
-      <RvCard title="Extracted fee schedule rates" extra={<span className="cnt">{allRows.length}</span>} open={secOpen.rates} onToggle={() => tg("rates")} actions={<button className="btn" onClick={addRate}><Plus size={14} />Add rate</button>}>
+      <RvCard title="Fee schedule rates" extra={<span className="cnt">{allRows.length}</span>} open={secOpen.rates} onToggle={() => tg("rates")} actions={<button className="btn" onClick={addRate}><Plus size={14} />Add rate</button>}>
         <div className="rvtbl">
           <table className="gtbl ctbl rvt">
-            <thead><tr><th>Procedure</th><th>Plan</th><th>Locality</th><th title="Discount %">Disc. %</th><th>Rate</th><th className="r" title="Expected allowed per unit, or per visit for flat rates">Allowed</th><th className="r" title="Expected revenue per year, from the last 12 months of claim volume">Rev. / yr</th><th className="rvt-x" aria-label="Actions" /></tr></thead>
+            <thead><tr><th title="Click a procedure to see it in the contract">Procedure</th><th>Plan</th><th>Locality</th><th title="Discount %">Disc. %</th><th>Rate</th><th className="r" title="Expected allowed per unit, or per visit for flat rates">Allowed</th><th className="r" title="Expected revenue per year, from the last 12 months of claim volume">Rev. / yr</th><th className="rvt-x" aria-label="Actions" /></tr></thead>
             <tbody>
               {rows.map((r) => {
                 const m = rowMiss(r);
@@ -1234,10 +1323,9 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
           </table>
         </div>
         {removedRates > 0 && <div className="pv-removed muted small">{removedRates} rate{removedRates === 1 ? "" : "s"} deleted. <button className="link" onClick={() => set((d) => ({ ...d, removedRows: {} }))}>Restore</button></div>}
-        <div className="muted small">Click a procedure to see it in the contract. Allowed is the expected allowed amount. Rev. / yr uses the last 12 months of claim volume for the plan.</div>
       </RvCard>
 
-      <RvCard title="Contract provisions" extra={<span className="cnt">{terms.length}</span>} open={secOpen.prov} onToggle={() => tg("prov")}>
+      <RvCard title="Provisions" extra={<span className="cnt">{terms.length}</span>} open={secOpen.prov} onToggle={() => tg("prov")}>
         {(
           <>
             {terms.map((t, i) => {
@@ -1247,18 +1335,19 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
                 <div key={t.id} className={"pv-card pv2" + ((focus && focus.termId === t.id) || aiTermId === t.id ? " focus" : "")}>
                   <div className="pv2-top">
                     <div className="pv2-ttl">
-                      <div className="pv2-eye">Provision {i + 1}<span className="pv2-dot" />{t.category === "Rate" ? "Pricing" : t.category}</div>
-                      <div className="pv2-name">{ruleTitle(view, t)} <ProvPop t={t} contract={view} file={cur.name} /></div>
+                      <div className="pv2-eye">{t.category === "Rate" ? "Pricing" : t.category}</div>
+                      <div className="pv2-name">{(t.source || t.page) ? <button type="button" className="pv2-src" title="Show it in the contract" onClick={() => point(t.source || t.src, 0, { termId: t.id, page: t.page })}>{t.title || (t.ruleKey || t.category === "State" || t.category === "Authorization" ? ruleTitle(view, t) : provName(t, view))}</button> : (t.title || (t.ruleKey || t.category === "State" || t.category === "Authorization" ? ruleTitle(view, t) : provName(t, view)))} <ProvPop t={t} contract={view} file={cur.name} /></div>
                     </div>
                     <div className="pv2-act">
-                      {(t.source || t.page) && <button className="srcchip" aria-label={"Show the clause for provision " + (i + 1)} title="Show it in the contract" onClick={() => point(t.source || t.src, 0, { termId: t.id, page: t.page })}><FileText size={14} />{t.section ? "Section " + t.section : "Page " + t.page}</button>}
-                      <button className={"icon pv-ai" + (aiTermId === t.id ? " on" : "")} aria-label={"Edit provision " + (i + 1) + " with Athelas AI"} title="Edit with Athelas AI" onClick={() => onAiEdit && onAiEdit(t.id)}><Sparkles size={16} /></button>
+                      
+                      <button className={"icon pv-ai" + (aiTermId === t.id ? " on" : "")} aria-label={"Edit provision " + (i + 1)} title="Edit" onClick={() => onAiEdit && onAiEdit(t.id)}><Pencil size={16} /></button>
                       <button className="icon" aria-label={"Delete provision " + (i + 1)} title="Delete" onClick={() => { set((d) => ({ ...d, removedTerms: { ...(d.removedTerms || {}), [t.id]: true } })); if (aiTermId === t.id && onAiEdit) onAiEdit(null); }}><Trash2 size={16} /></button>
                     </div>
                   </div>
                   <div className="pv2-rule">
-                    <span className="pv2-k if"><ListFilter size={14} />If</span><span className="pv2-v">{withTerms(sentence(t.when || t.summary), ctx)}</span>
+                    <span className="pv2-k if"><ListFilter size={14} />If</span><span className="pv2-v">{t.when && t.when !== t.then && t.when !== t.summary ? withTerms(sentence(t.when), ctx) : `Every claim on ${view.masterPayer || contract.masterPayer}`}</span>
                     <span className="pv2-k then"><ArrowRight size={14} />Then</span><span className="pv2-v">{withTerms(sentence(t.then || t.summary), ctx)}</span>
+                    <span className="pv2-k eff"><CalendarDays size={14} />Effective</span><span className="pv2-v">{ctDate(t.start || view.effectiveStart) || "Contract start"} to {ctDate(t.end || view.effectiveEnd) || "contract end"}{(t.start || t.end) && <span className="muted small"> · Set on this provision</span>}</span>
                   </div>
                   {mx ? (
                     <div className="pv2-math">
@@ -1267,7 +1356,7 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
                       <div className="pv2-f">{fml(mx.f)}</div>
                       <div className="pv2-w">{String(mx.where).split(/,\s(?=[A-Z])/).map((w, k) => { const q = w.indexOf(" = "); return <span key={k} className="pv2-var">{q > 0 ? <><span className="muted">{w.slice(0, q)}</span><span className="b">{w.slice(q + 3)}</span></> : w}</span>; })}</div>
                     </div>
-                  ) : <div className="pv2-nomath"><Info size={14} />No price math. This provision changes how claims are handled, not the expected amount.</div>}
+                  ) : null}
                 </div>
               );
             })}
@@ -1276,6 +1365,7 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
           </>
         )}
       </RvCard>
+      </section>
     </>
   );
 }
@@ -1321,6 +1411,10 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
 
   /* ---------- reading one contract ---------- */
   async function readSpecialized(id, text, s, t0) {
+    if (s.sample) { AI_HOLD++; try { return await readSpecialized0(id, text, s, t0); } finally { AI_HOLD--; } }
+    return readSpecialized0(id, text, s, t0);
+  }
+  async function readSpecialized0(id, text, s, t0) {
     patch(id, { steps: STAGES, stage: 0 });
     const timer = setInterval(() => patch(id, (x) => ({ stage: Math.min(x.stage + 1, STAGES.length - 1) })), PACE);
     const doc = { type: "text", text: "CONTRACT DOCUMENT:\n" + text };
@@ -1354,6 +1448,10 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
     g.rows.sort((a, b) => a.page - b.page);
   }
   async function readGeneric(id, pageTexts, s) {
+    if (s.sample) { AI_HOLD++; try { return await readGeneric0(id, pageTexts, s); } finally { AI_HOLD--; } }
+    return readGeneric0(id, pageTexts, s);
+  }
+  async function readGeneric0(id, pageTexts, s) {
     patch(id, { steps: GEN_STEPS, stage: 2 }); await sleep(PACE);
     const sr = stateRange(pageTexts);
     const rank = rankPages(pageTexts, sr);
@@ -1446,7 +1544,8 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
   };
   const addSamples = (only) => { const news = (only ? SAMPLES.filter((x) => x.main) : SAMPLES).map((s) => mkItem({ name: s.name, size: s.size, bytes: b64ToBytes(s.b64), sample: true })); setItems((p) => [...p, ...news]); setSel((s) => s || news[0].id); };
   useEffect(() => {
-    if (start && start.amend) {
+    if (start && start.items) { setItems(start.items); setSel(start.items[0].id); }
+    else if (start && start.amend) {
       const { base, name, reason, sample } = start.amend;
       const a = amendFor(base, name, sample);
       const it = { ...mkItem({ name }), status: "done", stage: 99, viewer: a.text ? { kind: "text", text: a.text } : null, result: { contract: base, kind: base.kind || "base", liveA: true, liveB: true, ms: 0 }, amend: { baseId: base.id, reason: reason || "", diffs: a.diffs, keep: {} } };
@@ -1534,7 +1633,7 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
   const canPublish = ready.length > 0;
   const idle = items.length === 0;
   const label = (it) => (it.result ? it.result.contract.number : it.name);
-  const sub = (it) => (it.status === "error" ? "Could not be read" : it.status === "queued" ? "Waiting to start" : it.status === "reading" ? "Reading the contract" : pendingOf(it) > 0 ? `${pendingOf(it)} field${pendingOf(it) === 1 ? " needs" : "s need"} manual entry` : it.result.contract.masterPayer + " | " + it.name);
+  const sub = (it) => (it.status === "error" ? "Could not be read" : it.status === "queued" ? "Waiting to start" : it.status === "reading" ? "Reading the contract" : pendingOf(it) > 0 ? `${pendingOf(it)} field${pendingOf(it) === 1 ? " needs" : "s need"} manual entry` : it.result.contract.masterPayer);
   const statusIcon = (it) => {
     if (it.status === "queued" || it.status === "reading") return <Loader2 size={16} className="spin" />;
     if (it.status === "error") return <AlertTriangle size={16} className="neg" />;
@@ -1543,8 +1642,8 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
   const ratesShown = showAll ? (contract ? contract.rows : []) : (contract ? contract.rows.slice(0, 80) : []);
 
   const [confirm, setConfirm] = useState(false);
-  const [aiEdit, setAiEdit] = useState(null);
-  const doPublish = () => { const keep = items.filter((i) => !ready.includes(i)); onPublish(ready.map((i) => ({ amend: i.amend ? { ...i.amend, name: i.name, kept: i.amend.diffs.filter((d) => i.amend.keep[d.id] !== false).length } : null, contract: applyEdits(i.result.contract, withKept(i.edits, i.amend)), approved: rulesOf(i).map((x) => x.id).filter((k) => !((i.edits || {}).removedTerms || {})[k]) })), keep.some((i) => i.status === "done")); if (keep.some((i) => i.status === "done")) { setItems(keep); setSel(keep[0].id); setExcluded({}); } };
+  const [aiEdit, setAiEdit] = useState(null), [docTab, setDocTab] = useState("edit");
+  const doPublish = () => { const keep = items.filter((i) => !ready.includes(i)); onPublish(ready.map((i) => ({ amend: i.amend ? { ...i.amend, name: i.name, kept: i.amend.diffs.filter((d) => i.amend.keep[d.id] !== false).length } : null, contract: applyEdits(i.result.contract, withKept(i.edits, i.amend)), approved: rulesOf(i).map((x) => x.id).filter((k) => !((i.edits || {}).removedTerms || {})[k]) })), false, keep.filter((i) => i.status === "done")); };
   const header = (
     <div className="fhead">
       <div className="fbc"><span className="bc-cur">{mode === "csv" ? "Import CSV File" : mode === "amend" ? "Upload amendment" : "Add Contract"}</span></div>
@@ -1575,7 +1674,7 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
           })}
         </div>
       )}
-      {mode !== "amend" && totalRules > 0 && <div className="note"><Info size={14} /><span>{totalRules} rule{totalRules === 1 ? "" : "s"} from these provisions will be added to Rules as drafts. Delete a provision to leave it out.</span></div>}
+      {mode !== "amend" && totalRules > 0 && <div className="note"><Info size={14} /><span>{totalRules} provision{totalRules === 1 ? "" : "s"} will be active in Automations once published. Delete a provision to leave it out.</span></div>}
     </DSModal>
   );
 
@@ -1632,7 +1731,7 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
             <div className="clist-h">Contracts <span className="cnt">{items.length}</span></div>
             {items.map((it) => (
               <div key={it.id} className={"citem" + (sel === it.id ? " on" : "")}>
-                <button className="citem-b" title={it.name} onClick={() => setSel(it.id)}>{statusIcon(it)}<span className="ct"><span className="c1 ellip">{label(it)}</span><span className="c2">{sub(it)}</span></span></button>
+                <button className="citem-b" title={it.name} onClick={() => { setSel(it.id); setTimeout(() => { const el = document.getElementById("cv-" + it.id); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); }, 30); }}>{statusIcon(it)}<span className="ct"><span className="c1 ellip">{label(it)}</span><span className="c2">{sub(it)}</span></span></button>
                 <button className="citem-x" aria-label={"Remove " + it.name} onClick={() => removeItem(it.id)}><X size={14} /></button>
               </div>
             ))}
@@ -1643,42 +1742,53 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
           </div>
 
           <div className="cmid" style={midW ? { flex: `0 0 ${midW}px` } : undefined}>
-            {cur && cur.status === "error" && (
-              <div className="errbox card"><AlertTriangle size={18} className="warnc" /><div className="grow"><div className="b">This contract could not be read</div><div className="muted">{cur.name}: {cur.error}</div></div>
-                <div className="row gap"><button className="btn" onClick={() => retryItem(cur)}>Try again</button><button className="btn" onClick={() => removeItem(cur.id)}>Remove</button></div></div>
+            {items.map((it) => (
+              <div key={it.id} id={"cv-" + it.id} className={"cv" + (it.id === sel ? " on" : "")} onMouseDown={() => { if (it.id !== sel) setSel(it.id); }} onFocusCapture={() => { if (it.id !== sel) setSel(it.id); }}>
+            {it.status === "error" && (
+              <div className="errbox card"><AlertTriangle size={18} className="warnc" /><div className="grow"><div className="b">This contract could not be read</div><div className="muted">{it.name}: {it.error}</div></div>
+                <div className="row gap"><button className="btn" onClick={() => retryItem(it)}>Try again</button><button className="btn" onClick={() => removeItem(it.id)}>Remove</button></div></div>
             )}
-            {cur && (cur.status === "queued" || cur.status === "reading") && (
+            {it && (it.status === "queued" || it.status === "reading") && (
               <>
-                <div className="chead">{cur.name}</div>
+                <div className="chead">{it.name}</div>
                 <div className="card stages">
-                  <div className="h3">{cur.status === "queued" ? "Waiting to start" : "Athelas AI is reading the contract"}</div>
-                  {cur.steps.map((s, i) => (
-                    <div key={i} className={"stage" + (i < cur.stage ? " done" : i === cur.stage ? " cur" : "")}>
-                      {i < cur.stage ? <CheckCircle2 size={16} /> : i === cur.stage ? <Loader2 size={16} className="spin" /> : <span className="dot" />}{s}
+                  <div className="h3">{it.status === "queued" ? "Waiting to start" : "Athelas AI is reading the contract"}</div>
+                  {it.steps.map((s, i) => (
+                    <div key={i} className={"stage" + (i < it.stage ? " done" : i === it.stage ? " cur" : "")}>
+                      {i < it.stage ? <CheckCircle2 size={16} /> : i === it.stage ? <Loader2 size={16} className="spin" /> : <span className="dot" />}{s}
                     </div>
                   ))}
                 </div>
               </>
             )}
-            {cur && cur.status === "done" && contract && (
+            {it.status === "done" && it.result && it.result.contract && (
               <>
-                <ContractReview key={cur.id} aiTermId={aiEdit && aiEdit.itemId === cur.id ? aiEdit.termId : null} onAiEdit={(tid) => setAiEdit(tid ? { itemId: cur.id, termId: tid } : null)} cur={cur} contract={contract} viewer={viewer} focus={focus} point={point} rowAnchor={rowAnchor} patch={patch} ruleList={cur.amend ? [] : ruleList} onPreview={ruleOnPreview} />
+                <ContractReview key={it.id} aiTermId={aiEdit && aiEdit.itemId === it.id ? aiEdit.termId : null} onAiEdit={(tid) => { if (!tid) { setAiEdit(null); return; } const snap = ((it.edits || {}).terms || {})[tid]; setAiEdit({ itemId: it.id, termId: tid, snap: snap ? { ...snap } : null }); setDocTab("edit"); }} cur={it} contract={it.result && it.result.contract} viewer={it.id === sel ? viewer : null} focus={it.id === sel ? focus : null} point={point} rowAnchor={it.id === sel ? rowAnchor : null} patch={patch} ruleList={it.amend || !(it.result && it.result.contract) ? [] : it.result.contract.terms.filter(isRuleable)} onPreview={ruleOnPreview} />
               </>
             )}
+              </div>
+            ))}
           </div>
 
           <div className="csplit" role="separator" aria-orientation="vertical" aria-label="Resize the document preview" tabIndex={0} aria-valuenow={midW || undefined} onPointerDown={startDrag} onKeyDown={keyDrag} onDoubleClick={() => setMidW(null)} title="Drag to resize. Double-click to reset."><span /></div>
-          <div className="cdoc">
-            {viewer && viewer.kind === "pdf" && <PdfReader key={cur.id} item={cur} rectsByPage={rectsByPage} focusPage={pdfHit ? pdfHit.page : null} nonce={focus ? focus.nonce : 0} />}
-            {viewer && viewer.kind === "text" && <DocPane text={text} marks={marks} activeIdx={textMark ? 1000 : -1} shownIdx={baseMarks.map((m) => m.idx)} nonce={focus ? focus.nonce : 0} title="" pdfName={cur.name} zoom={100} />}
+          <div className={"cdoc" + (aiEdit ? " editing" : "")}>
+            {aiEdit && (() => {
+              const it = items.find((x) => x.id === aiEdit.itemId);
+              const cv = it && it.result ? applyEdits(it.result.contract, withKept(it.edits, it.amend)) : null;
+              const term = cv ? cv.terms.find((x) => x.id === aiEdit.termId) : null;
+              if (!term) return null;
+              const setT = (fn) => patch(it.id, (x) => { const tt = { ...((x.edits || {}).terms || {}) }; const v = fn(tt[term.id]); if (v == null) delete tt[term.id]; else tt[term.id] = v; return { edits: { ...(x.edits || {}), terms: tt } }; });
+              return (
+                <>
+                  <div className="cdoc-tabs"><div className="bd-tl" role="tablist">{[["pdf", "Contract PDF"], ["edit", "Edit provision"]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={docTab === k} className={"bd-t" + (docTab === k ? " on" : "")} onClick={() => setDocTab(k)}>{l}</button>)}</div><span className="grow" /><button className="bd-rail-b" aria-label="Close editing" onClick={() => setAiEdit(null)}><X size={16} /></button></div>
+                  {docTab === "edit" && <ProvEditPanel term={term} contract={cv} onChange={(p) => setT((cur0) => ({ ...(cur0 || {}), ...p }))} onCancel={() => { setT(() => aiEdit.snap); setAiEdit(null); }} onSave={() => { setAiEdit(null); }} />}
+                </>
+              );
+            })()}
+            {(!aiEdit || docTab === "pdf") && viewer && viewer.kind === "pdf" && <PdfReader key={cur.id} item={cur} rectsByPage={rectsByPage} focusPage={pdfHit ? pdfHit.page : null} nonce={focus ? focus.nonce : 0} />}
+            {(!aiEdit || docTab === "pdf") && viewer && viewer.kind === "text" && <DocPane text={text} marks={marks} activeIdx={textMark ? 1000 : -1} shownIdx={baseMarks.map((m) => m.idx)} nonce={focus ? focus.nonce : 0} title="" pdfName={cur.name} zoom={100} />}
             {!viewer && <div className="docscroll"><div className="paper pdfcard">{cur && cur.status === "error" ? <FileText size={28} /> : <Loader2 size={22} className="spin" />}<div className="muted">{cur && cur.status === "error" ? "No preview available" : "Opening the document"}</div></div></div>}
           </div>
-          {aiEdit && (() => {
-            const it = items.find((x) => x.id === aiEdit.itemId);
-            const cv = it && it.result ? applyEdits(it.result.contract, withKept(it.edits, it.amend)) : null;
-            const term = cv ? cv.terms.find((x) => x.id === aiEdit.termId) : null;
-            return term ? <ProvisionAI term={term} contract={cv} onClose={() => setAiEdit(null)} onApply={(p) => patch(it.id, (x) => ({ edits: { ...(x.edits || {}), terms: { ...((x.edits || {}).terms || {}), [term.id]: p } } }))} /> : null;
-          })()}
         </div>
       )}
     </div>
@@ -2088,7 +2198,7 @@ function TableHeaderBar({ title, viewLabel, views, view, onView, extra, filterOn
         <button className={"tgl" + (filterOn ? " on" : "")} aria-label="Filters" aria-pressed={filterOn} onClick={onFilter}><ListFilter size={16} /></button>
         {config}
         {action}
-        <label className="sf"><input placeholder="Search" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} /><Search size={16} /></label>
+        {setQ && <label className="sf"><input placeholder="Search" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} /><Search size={16} /></label>}
       </div>
     </div>
   );
@@ -2273,10 +2383,10 @@ function AddContractModal({ contracts, onClose, onContinue, onAmend }) {
 }
 
 /* Bulk Actions Bar (Design System 3.0, node 5881:47006): count + Deselect, optional data actions, icon actions */
-function BulkActionsBar({ count, onDeselect, data = [], icons = [] }) {
+function BulkActionsBar({ count, onDeselect, data = [], icons = [], inline, label }) {
   if (!count) return null;
   return (
-    <div className="bab" role="region" aria-label="Bulk actions">
+    <div className={"bab" + (inline ? " inline" : "")} role="region" aria-label={label || "Bulk actions"}>
       <div className="bab-sel"><span className="bab-n" aria-label={count + " selected"}>{count}</span><button className="bab-desel" onClick={onDeselect}>Deselect</button></div>
       {data.length > 0 && <><span className="bab-div" /><div className="bab-data">{data.map((d) => <button key={d.label} onClick={d.onClick}>{d.label}<ChevronDown size={16} /></button>)}</div></>}
       {icons.length > 0 && <><span className="bab-div" /><div className="bab-ic">{icons.map((d) => { const I = d.Icon; return <button key={d.label} aria-label={d.label} title={d.label} onClick={d.onClick}><I size={18} /></button>; })}</div></>}
@@ -2343,55 +2453,170 @@ const CT_CELLS = {
 };
 
 /* Contract detail, shown when a Contracts row is expanded: a short summary line, then the rates and the provisions. */
-function ContractDetail({ c, ruleOn, openDoc }) {
+/* ---------- Exports (spec: "Ability to export rates by contract", "View/edit and export any provision"; meeting: "export or
+   download any contract"). Excel files via SheetJS; one sheet per table so they open cleanly. ---------- */
+const xlAuto = (ws, aoa) => { ws["!cols"] = (aoa[0] || []).map((_, i) => ({ wch: Math.min(60, Math.max(10, ...aoa.map((r) => String(r[i] == null ? "" : r[i]).length + 2))) })); return ws; };
+const xlSheet = (aoa) => xlAuto(XLSX.utils.aoa_to_sheet(aoa), aoa);
+/* Charge master (billable rate per CPT) for Ridgeline PT. Illustrative prices, the same ones used as billed charges on claims. */
+const CHARGE_MASTER = { "97010": 25, "97032": 45, "97035": 40, "97110": 85, "97112": 90, "97116": 80, "97140": 80, "97161": 210, "97162": 230, "97163": 250, "97164": 140, "97530": 95, "97545": 300, "97546": 120, "97750": 400 };
+const billableOf = (cpt) => (CHARGE_MASTER[cpt] != null ? CHARGE_MASTER[cpt] : null);
+const rateRate = (r) => (r.method === "per_visit" ? r.flat : r.base != null ? r.base : r.flat);
+function ratesAoa(list, ruleOn, withContract) {
+  const head = [...(withContract ? ["Contract", "Payer", "Version"] : []), "CPT", "Description", "Plan", "Line of business", "Method", "Locality", "Billable rate (charge master)", "Discount %", "Rate", "Expected allowed", "Unit", "Effective start", "Effective end"];
+  const rows = list.flatMap((c) => (c.rows || []).map((r) => { const a = calcUnit(r, c, TODAY, ruleOn || {}, false).amount; return [...(withContract ? [c.number, c.masterPayer, verOf(c)] : []), r.cpt, r.svc || "", r.plan || "", r.payerGroup || "", METHOD[r.method] || r.method, r.state || "", billableOf(r.cpt) != null ? billableOf(r.cpt) : "", r.method === "percent_of_fee_schedule" && r.discount != null ? r.discount : "", rateRate(r) != null ? rateRate(r) : "", a != null ? a : "", r.method === "per_visit" ? "per visit" : "per unit", c.effectiveStart || "", c.effectiveEnd || ""]; }));
+  return [head, ...rows];
+}
+function provisionsAoa(list) {
+  const head = ["Contract", "Payer", "Version", "Section", "Provision", "Type", "If", "Then", "Effective start", "Effective end"];
+  return [head, ...list.flatMap((c) => (c.terms || []).map((t) => [c.number, c.masterPayer, verOf(c), t.section ? "Section " + t.section : "", provName(t, c), t.category, sentence(t.when || ""), sentence(t.then || t.summary), t.start || c.effectiveStart || "", t.end || c.effectiveEnd || ""]))];
+}
+function contractSummaryAoa(c) {
+  const am = c.amendments || [];
+  return [["Contract", c.number], ["Payer", c.masterPayer], ["Provider", c.provider || "Ridgeline Physical Therapy Group"], ["Contract type", [...new Set((c.plans || []).map((p) => p.payerGroup))].join(", ")], ["Facility / locality", c.facilityLabel || [...new Set((c.rows || []).map((r) => r.state).filter(Boolean))].join(", ")], ["Effective start", c.effectiveStart || ""], ["Effective end", c.effectiveEnd || ""], ["Version", verOf(c)], ["Source file", c.file || ""], ["Uploaded", c.uploaded || ""], [], ["Version history"], ["Version", "Change", "Date"], ["v1", "Original agreement", c.original || (!am.length ? c.uploaded || "" : "")], ...am.map((a) => ["v" + a.version, a.reason || "Amendment", a.on || ""])];
+}
+function downloadContractXlsx(c, ruleOn) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, xlSheet(contractSummaryAoa(c)), "Contract");
+  XLSX.utils.book_append_sheet(wb, xlSheet(ratesAoa([c], ruleOn, false)), "Rates");
+  XLSX.utils.book_append_sheet(wb, xlSheet(provisionsAoa([c])), "Provisions");
+  XLSX.writeFile(wb, `${c.number}_${slug(c.masterPayer)}.xlsx`);
+}
+function downloadContractsXlsx(list, ruleOn) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, xlSheet([["Contract", "Payer", "Version", "Effective start", "Effective end", "Rates", "Provisions", "Source file"], ...list.map((c) => [c.number, c.masterPayer, verOf(c), c.effectiveStart || "", c.effectiveEnd || "", (c.rows || []).length, (c.terms || []).length, c.file || ""])]), "Contracts");
+  XLSX.utils.book_append_sheet(wb, xlSheet(ratesAoa(list, ruleOn, true)), "Rates");
+  XLSX.utils.book_append_sheet(wb, xlSheet(provisionsAoa(list)), "Provisions");
+  XLSX.writeFile(wb, list.length === 1 ? `${list[0].number}_${slug(list[0].masterPayer)}.xlsx` : `contracts_${list.length}.xlsx`);
+}
+function downloadRatesXlsx(list, ruleOn) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, xlSheet(ratesAoa(list, ruleOn, true)), "Rates");
+  XLSX.writeFile(wb, list.length === 1 ? `${list[0].number}_rates.xlsx` : `rates_${list.length}_contracts.xlsx`);
+}
+function downloadProvisionRowsXlsx(rows, name) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, xlSheet([["ID", "Priority", "Scope", "Contract", "State", "Status", "Name", "Calculation", "Summary"], ...rows.map((r) => [r.id, r.pri == null ? "" : r.pri, r.scope, r.contract || "", r.state, r.status, r.name, r.calcs.map((x) => x.label).join("; "), r.summary || ""])]), "Provisions");
+  XLSX.writeFile(wb, name);
+}
+
+/* Data Table row action: icon buttons that appear at the end of the row on hover or focus, with an overflow menu */
+function RowActions({ actions, more = [] }) {
+  const [open, setOpen] = useState(false);
+  const ref = usePop(open, () => setOpen(false));
+  return (
+    <span className={"rowact" + (open ? " on" : "")} ref={ref} onClick={(e) => e.stopPropagation()}>
+      {actions.map((a) => { const I = a.Icon; return <button key={a.label} type="button" className="rowact-b" aria-label={a.label} title={a.label} onClick={a.onClick}><I size={16} /></button>; })}
+      {more.length > 0 && <button type="button" className="rowact-b" aria-label="More actions" aria-haspopup="menu" aria-expanded={open} title="More actions" onClick={() => setOpen(!open)}><MoreHorizontal size={16} /></button>}
+      {open && (
+        <div className="rowact-menu" role="menu">
+          {more.map((a) => { const I = a.Icon; return <button key={a.label} type="button" role="menuitem" onClick={() => { setOpen(false); a.onClick(); }}><I size={15} />{a.label}</button>; })}
+        </div>
+      )}
+    </span>
+  );
+}
+function exportRatesCsv(c, list, ruleOn) {
+  const aoa = ratesAoa([{ ...c, rows: list }], ruleOn, true);
+  downloadCsv(`${c.number}_rates_selected.csv`, aoa[0], aoa.slice(1));
+}
+function exportProvisionsFile(c, terms, ext) {
+  const aoa = provisionsAoa([{ ...c, terms }]);
+  if (ext === "csv") { downloadCsv(`${c.number}_provisions_selected.csv`, aoa[0], aoa.slice(1)); return; }
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, xlSheet(aoa), "Provisions"); XLSX.writeFile(wb, terms.length === 1 ? `${c.number}_${slug(provName(terms[0], c))}.xlsx` : `${c.number}_provisions.xlsx`);
+}
+const copyText = (t, toast, what) => { try { navigator.clipboard.writeText(t); toast && toast(`Copied ${what}`); } catch (e) { toast && toast("Copy is not available here"); } };
+function ContractDetail({ c, ruleOn, openDoc, toast, rsel = {}, setRsel, psel = {}, setPsel, onOpenProvisions }) {
+  const am = c.amendments || [];
+  const versions = [{ v: 1, change: "Original agreement", on: c.original || (!am.length ? c.uploaded : ""), file: c.file, orig: true }, ...am.map((a) => ({ v: a.version, change: a.reason || "Amendment", on: a.on, file: a.file }))].reverse();
   const lines = (c.rows || []).map((r) => ({ r, amt: calcUnit(r, c, TODAY, ruleOn || {}, false).amount }));
   return (
     <div className="ctdet-b">
-      <div className="ctdet-h">Rates <span className="cnt">{lines.length}</span></div>
+      <div className="ctdet-h">Rates</div>
       <div className="ctdet-t">
         <table className="gtbl ctnest">
-          <thead><tr><th>Procedure</th><th>Description</th><th>Plan</th><th>LOB</th><th>Method</th><th>Locality</th><th className="r">Disc. %</th><th className="r">Rate</th><th className="r">Expected allowed</th></tr></thead>
+          <thead><tr><th className="sel"><input type="checkbox" aria-label="Select all rates" checked={lines.length > 0 && lines.every(({ r }) => rsel[r.id])} ref={(el) => { if (el) { const n = lines.filter(({ r }) => rsel[r.id]).length; el.indeterminate = n > 0 && n < lines.length; } }} onChange={(e) => setRsel(e.target.checked ? Object.fromEntries(lines.map(({ r }) => [r.id, true])) : {})} /></th><th>Procedure</th><th>Description</th><th>Plan</th><th>LOB</th><th>Method</th><th>Locality</th><th className="r" title="Billable rate from the charge master, per unit">Billable</th><th className="r">Disc. %</th><th className="r">Rate</th><th className="r">Expected allowed</th></tr></thead>
           <tbody>
             {lines.map(({ r, amt }) => (
-              <tr key={r.id}>
+              <tr key={r.id} className={rsel[r.id] ? "on" : ""}>
+                <td className="sel"><input type="checkbox" aria-label={"Select rate " + r.cpt + " " + (r.plan || "")} checked={!!rsel[r.id]} onChange={(e) => setRsel({ ...rsel, [r.id]: e.target.checked })} /></td>
                 <td className="mono b">{r.cpt === "All PT codes" ? "All PT" : r.cpt}</td>
-                <td>{r.svc}</td>
+                <td className="ctd-desc">{r.svc}</td>
                 <td className="nowrap">{r.plan}</td>
                 <td>{r.payerGroup}</td>
                 <td className="nowrap">{METHOD[r.method] || r.method}</td>
                 <td className="nowrap">{r.state || "n/a"}</td>
+                <td className="r mono" title="Charge master">{billableOf(r.cpt) != null ? fmt(billableOf(r.cpt)) : <span className="muted">{r.cpt === "All PT codes" ? "Varies" : "n/a"}</span>}</td>
                 <td className="r">{r.method === "percent_of_fee_schedule" && r.discount != null ? r.discount + "%" : <span className="muted">n/a</span>}</td>
                 <td className="r mono">{(r.method === "per_visit" ? r.flat : r.base != null ? r.base : r.flat) != null ? fmt(r.method === "per_visit" ? r.flat : r.base != null ? r.base : r.flat) : <span className="muted">Fee schedule</span>}</td>
-                <td className="r mono">{amt != null ? <>{fmt(amt)}<span className="muted small"> {r.method === "per_visit" ? "/visit" : "/unit"}</span></> : "–"}</td>
+                <td className="r mono rowact-td">{amt != null ? <>{fmt(amt)}<span className="muted small"> {r.method === "per_visit" ? "/visit" : "/unit"}</span></> : "–"}
+                  <RowActions actions={[{ label: "Export rate (Excel)", Icon: FileDown, onClick: () => { downloadRatesXlsx([{ ...c, rows: [r] }], ruleOn); toast && toast(`Exported rate ${r.cpt}, ${r.plan}`); } }]}
+                    more={[
+                      { label: "Copy row", Icon: Copy, onClick: () => copyText([r.cpt, r.svc, r.plan, r.payerGroup, METHOD[r.method] || r.method, r.state, r.discount != null ? r.discount + "%" : "", rateRate(r) != null ? fmt(rateRate(r)) : "", amt != null ? fmt(amt) : ""].join("\t"), toast, "rate " + r.cpt) },
+                      ...(c.file ? [{ label: "Open contract PDF", Icon: FileText, onClick: () => openDoc && openDoc(c.id, null) }] : []),
+                    ]} />
+                </td>
               </tr>
             ))}
-            {!lines.length && <tr><td colSpan={9} className="empty">No rates on this contract.</td></tr>}
+            {!lines.length && <tr><td colSpan={11} className="empty">No rates on this contract.</td></tr>}
           </tbody>
         </table>
       </div>
-      <div className="ctdet-h">Provisions <span className="cnt">{(c.terms || []).length}</span></div>
+      <div className="ctdet-h">Provisions</div>
       <div className="ctdet-t">
         <table className="gtbl ctnest">
-          <thead><tr><th>Section</th><th>Provision</th><th>Type</th></tr></thead>
+          <thead><tr><th className="sel"><input type="checkbox" aria-label="Select all provisions" checked={(c.terms || []).length > 0 && (c.terms || []).every((t) => psel[t.id])} ref={(el) => { if (el) { const n = (c.terms || []).filter((t) => psel[t.id]).length; el.indeterminate = n > 0 && n < (c.terms || []).length; } }} onChange={(e) => setPsel && setPsel(e.target.checked ? Object.fromEntries((c.terms || []).map((t) => [t.id, true])) : {})} /></th><th>Provision</th><th>Effective</th><th>Type</th></tr></thead>
           <tbody>
             {(c.terms || []).map((t) => (
-              <tr key={t.id}><td className="nowrap">{t.section ? "Section " + t.section : "n/a"}</td><td className="ctdet-wrap">{t.summary}</td><td><Chip>{t.category}</Chip></td></tr>
+              <tr key={t.id} className={psel[t.id] ? "on" : ""}>
+                <td className="sel"><input type="checkbox" aria-label={"Select provision " + provName(t, c)} checked={!!psel[t.id]} onChange={(e) => setPsel && setPsel({ ...psel, [t.id]: e.target.checked })} /></td>
+                <td className="ctdet-wrap">{t.summary}</td><td className="nowrap">{t.start || t.end ? <span className="b">{ctDate(t.start || c.effectiveStart)} to {ctDate(t.end || c.effectiveEnd)}</span> : <span className="muted">Contract dates</span>}</td>
+                <td className="rowact-td"><Chip>{t.category}</Chip>
+                  <RowActions actions={[{ label: "Export provision (Excel)", Icon: FileDown, onClick: () => { exportProvisionsFile(c, [t]); toast && toast(`Exported ${provName(t, c)}`); } }]}
+                    more={[
+                      { label: "Open in Automations", Icon: ExternalLink, onClick: () => onOpenProvisions && onOpenProvisions() },
+                      { label: "Copy provision", Icon: Copy, onClick: () => copyText(`${provName(t, c)}: ${t.summary}`, toast, "provision") },
+                      ...(c.file ? [{ label: "Open contract PDF", Icon: FileText, onClick: () => openDoc && openDoc(c.id, null) }] : []),
+                    ]} />
+                </td>
+              </tr>
             ))}
-            {!(c.terms || []).length && <tr><td colSpan={3} className="empty">No provisions on this contract.</td></tr>}
+            {!(c.terms || []).length && <tr><td colSpan={4} className="empty">No provisions on this contract.</td></tr>}
           </tbody>
         </table>
       </div>
+      <div className="ctdet-h">Version history</div>
+      {(
+        <div className="ctdet-t">
+          <table className="gtbl ctnest">
+            <thead><tr><th>Version</th><th>Change</th><th>Date</th></tr></thead>
+            <tbody>
+              {versions.map((x, i) => (
+                <tr key={x.v}>
+                  <td className="nowrap"><span className="b">v{x.v}</span>{i === 0 && <> <Chip tone="teal">Current</Chip></>}</td>
+                  <td className="ctdet-wrap">{x.change}</td>
+                  <td className="nowrap rowact-td">{/^\d{4}-\d{2}-\d{2}$/.test(x.on || "") ? ctDate(x.on) : x.on || "n/a"}
+                    <RowActions actions={[{ label: x.file ? "Open " + x.file : "No file for this version", Icon: FileText, onClick: () => (x.orig && c.file ? openDoc && openDoc(c.id, null) : toast && toast(x.file ? `${x.file} is not part of this demo` : "No file for this version")) }]}
+                      more={[{ label: "Copy change note", Icon: Copy, onClick: () => copyText(`v${x.v}: ${x.change} (${x.on || ""})`, toast, "the change note") }]} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
 
-function ContractsPage({ onEdit, contracts, ruleOn, setRuleOn, createdTerms, setCreatedTerms, onUpload, drawerRow, setDrawerRow, openDoc, toast, claims, ruleLog, setRuleLog }) {
+function ContractsPage({ pendingReview = [], onResume, onOpenProvisions, onEdit, contracts, ruleOn, setRuleOn, createdTerms, setCreatedTerms, onUpload, drawerRow, setDrawerRow, openDoc, toast, claims, ruleLog, setRuleLog }) {
   const [q, setQ] = useState("");
   const [pop, setPop] = useState(null);
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState([]);
   const [cols, setCols] = useState(() => Object.fromEntries(CT_COLS.map(([k]) => [k, true])));
   const [open, setOpen] = useState({});
+  const [rateSel, setRateSel] = useState({ cid: null, ids: {} });
+  const [provSel, setProvSel] = useState({ cid: null, ids: {} }); /* rate selection inside an expanded contract; one bulk bar for any selection */
   const [view, setView] = useState("all");
   const [selected, setSelected] = useState({});
   const [draft, setDraft] = useState(null);
@@ -2413,7 +2638,7 @@ function ContractsPage({ onEdit, contracts, ruleOn, setRuleOn, createdTerms, set
   ];
   const cur = Object.fromEntries(DEFS.map((d) => [d.k, d.get]));
   const dirty = draft && DEFS.some((d) => d.has && draft[d.k] !== cur[d.k]);
-  const openSettings = () => { if (pop === "settings") return close(); setDraft(cur); setShowHist(false); setPv("root"); setPop("settings"); };
+  const openSettings = () => { if (pop === "settings") return close(); setDraft(cur); setShowHist(false); setPv("columns"); setPop("settings"); };
   const rulesOn = DEFS.filter((d) => d.has && d.get).length, rulesTotal = DEFS.filter((d) => d.has).length;
   const saveSettings = () => {
     const changed = DEFS.filter((d) => d.has && draft[d.k] !== cur[d.k]);
@@ -2453,13 +2678,12 @@ function ContractsPage({ onEdit, contracts, ruleOn, setRuleOn, createdTerms, set
             <>
               <div className="cfg-m">
                 <button className="mi" onClick={() => setPv("columns")}><span className="mi-t"><span>Columns</span><span className="mi-s">{vcols.length} of {CT_COLS.length} shown</span></span><ChevronRight size={20} /></button>
-                <button className="mi" onClick={() => setPv("rules")}><span className="mi-t"><span>Rules</span><span className="mi-s">{rulesOn} of {rulesTotal} on</span></span><ChevronRight size={20} /></button>
               </div>
             </>
           )}
           {pv === "columns" && (
             <>
-              <div className="cfg-h"><button className="icon" aria-label="Back" onClick={() => setPv("root")}><ChevronLeft size={18} /></button><span className="b">Columns</span></div>
+              <div className="cfg-h"><span className="b">Columns</span></div>
               <div className="cfg-b">{CT_COLS.map(([k, l]) => <label key={k} className="crowc"><input type="checkbox" checked={cols[k]} disabled={cols[k] && vcols.length === 1} onChange={(e) => setCols({ ...cols, [k]: e.target.checked })} />{l}</label>)}</div>
             </>
           )}
@@ -2489,7 +2713,7 @@ function ContractsPage({ onEdit, contracts, ruleOn, setRuleOn, createdTerms, set
   return (
     <div className="page fillpage tp">
       <TableHeaderBar title="Contracts" views={views} view={view} onView={(k) => { setView(k); setSelected({}); }} filterOn={showFilters} onFilter={() => setShowFilters(!showFilters)} config={config}
-        action={<div className="sbtn"><button className="sbtn-main" onClick={() => onUpload("pdf")}><Plus size={16} />Upload contract</button></div>} q={q} setQ={setQ}
+        action={<div className="sbtn"><button className="sbtn-main" onClick={() => onUpload("pdf")}><Plus size={16} />Upload contract</button></div>}
  />
       {showFilters && <FilterRow opts={filterOpts} filters={filters} setFilters={setFilters} onHide={() => setShowFilters(false)} />}
 
@@ -2509,10 +2733,17 @@ function ContractsPage({ onEdit, contracts, ruleOn, setRuleOn, createdTerms, set
                 <React.Fragment key={c.id}>
                   <tr className={"ctrow" + (isOpen ? " open" : "")} onClick={toggle} aria-expanded={isOpen}>
                     <td className="ctx"><button className="gcol" aria-label={(isOpen ? "Collapse " : "Expand ") + c.number} aria-expanded={isOpen} onClick={(e) => { e.stopPropagation(); toggle(); }}>{isOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />}</button></td>
-                    <td className="sel" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={"Select " + c.number} checked={!!selected[c.id]} onChange={(e) => setSelected({ ...selected, [c.id]: e.target.checked })} /></td>
-                    {vcols.map(([k]) => <td key={k} className={"ec" + (CT_RIGHT[k] ? " r" : "")} onClick={CT_EDIT[k] ? (e) => e.stopPropagation() : undefined}>{CT_CELLS[k](c, (patch, label) => onEdit(c.id, patch, label))}</td>)}
+                    <td className="sel" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={"Select " + c.number} checked={!!selected[c.id]} onChange={(e) => { setSelected({ ...selected, [c.id]: e.target.checked }); setRateSel({ cid: null, ids: {} }); setProvSel({ cid: null, ids: {} }); }} /></td>
+                    {vcols.map(([k], ki) => <td key={k} className={"ec" + (CT_RIGHT[k] ? " r" : "") + (ki === vcols.length - 1 ? " rowact-td" : "")} onClick={CT_EDIT[k] ? (e) => e.stopPropagation() : undefined}>{CT_CELLS[k](c, (patch, label) => onEdit(c.id, patch, label))}
+                      {ki === vcols.length - 1 && <RowActions actions={[{ label: "Download contract (Excel)", Icon: FileDown, onClick: () => { downloadContractXlsx(c, ruleOn); toast(`Downloaded ${c.number} as Excel`); } }]}
+                        more={[
+                          { label: "Export rates", Icon: FileSpreadsheet, onClick: () => { downloadRatesXlsx([c], ruleOn); toast(`Exported ${(c.rows || []).length} rates for ${c.number}`); } },
+                          { label: "Export provisions", Icon: ListOrdered, onClick: () => { const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, xlSheet(provisionsAoa([c])), "Provisions"); XLSX.writeFile(wb, `${c.number}_provisions.xlsx`); toast(`Exported ${(c.terms || []).length} provisions for ${c.number}`); } },
+                          ...(c.file ? [{ label: "Open contract PDF", Icon: FileText, onClick: () => openDoc && openDoc(c.id, null) }] : []),
+                        ]} />}
+                    </td>)}
                   </tr>
-                  {isOpen && <tr className="ctdet"><td colSpan={vcols.length + 2}><ContractDetail c={c} ruleOn={ruleOn} openDoc={openDoc} /></td></tr>}
+                  {isOpen && <tr className="ctdet"><td colSpan={vcols.length + 2}><ContractDetail c={c} ruleOn={ruleOn} openDoc={openDoc} toast={toast} rsel={rateSel.cid === c.id ? rateSel.ids : {}} setRsel={(ids) => { setRateSel({ cid: c.id, ids }); if (Object.values(ids).some(Boolean)) { setSelected({}); setProvSel({ cid: null, ids: {} }); } }} psel={provSel.cid === c.id ? provSel.ids : {}} setPsel={(ids) => { setProvSel({ cid: c.id, ids }); if (Object.values(ids).some(Boolean)) { setSelected({}); setRateSel({ cid: null, ids: {} }); } }} onOpenProvisions={onOpenProvisions} /></td></tr>}
                 </React.Fragment>
               );
             })}
@@ -2521,7 +2752,22 @@ function ContractsPage({ onEdit, contracts, ruleOn, setRuleOn, createdTerms, set
         </table>
       </div>
 
-      <BulkActionsBar count={nSel} onDeselect={() => setSelected({})} icons={[{ label: "Export selected contracts (CSV)", Icon: Download, onClick: exportCsv }]} />
+      {(() => { const rc = rows.find((x) => x.id === rateSel.cid); const picked = rc ? (rc.rows || []).filter((r) => rateSel.ids[r.id]) : []; return picked.length > 0 && (
+        <BulkActionsBar label="Rate actions" count={picked.length} onDeselect={() => setRateSel({ cid: null, ids: {} })} icons={[
+          { label: `Export selected rates from ${rc.number} (Excel)`, Icon: FileSpreadsheet, onClick: () => { downloadRatesXlsx([{ ...rc, rows: picked }], ruleOn); toast(`Exported ${picked.length} rate${picked.length === 1 ? "" : "s"} from ${rc.number}`); } },
+          { label: `Export selected rates from ${rc.number} (CSV)`, Icon: Download, onClick: () => { exportRatesCsv(rc, picked, ruleOn); toast(`Exported ${picked.length} rate${picked.length === 1 ? "" : "s"} as CSV`); } },
+        ]} />); })()}
+      {(() => { const pc = rows.find((x) => x.id === provSel.cid); const picked = pc ? (pc.terms || []).filter((t) => provSel.ids[t.id]) : []; return picked.length > 0 && (
+        <BulkActionsBar label="Provision actions" count={picked.length} onDeselect={() => setProvSel({ cid: null, ids: {} })} icons={[
+          { label: `Export selected provisions from ${pc.number} (Excel)`, Icon: FileSpreadsheet, onClick: () => { exportProvisionsFile(pc, picked); toast(`Exported ${picked.length} provision${picked.length === 1 ? "" : "s"} from ${pc.number}`); } },
+          { label: `Export selected provisions from ${pc.number} (CSV)`, Icon: Download, onClick: () => { exportProvisionsFile(pc, picked, "csv"); toast(`Exported ${picked.length} provision${picked.length === 1 ? "" : "s"} as CSV`); } },
+          { label: "Open in Automations", Icon: ExternalLink, onClick: () => onOpenProvisions && onOpenProvisions() },
+        ]} />); })()}
+      <BulkActionsBar count={nSel} onDeselect={() => setSelected({})} icons={[
+        { label: "Download selected contracts (Excel: details, rates and provisions)", Icon: FileSpreadsheet, onClick: () => { const pick = rows.filter((c) => selected[c.id]); downloadContractsXlsx(pick, ruleOn); toast(`Downloaded ${pick.length} contract${pick.length === 1 ? "" : "s"} as Excel`); } },
+        { label: "Export rates for selected contracts (Excel)", Icon: ListOrdered, onClick: () => { const pick = rows.filter((c) => selected[c.id]); downloadRatesXlsx(pick, ruleOn); toast(`Exported rates for ${pick.length} contract${pick.length === 1 ? "" : "s"}`); } },
+        { label: "Export selected contracts (CSV)", Icon: Download, onClick: exportCsv },
+      ]} />
       {drow && <ExpectedDrawer row={drow} contract={cmap[drow.contractId]} ruleOn={ruleOn} setRuleOn={setRuleOn} onClose={() => setDrawerRow(null)} openDoc={openDoc} claims={claims} />}
     </div>
   );
@@ -2536,7 +2782,7 @@ const RVUS = [
   { cpt: "97032", desc: "Electrical stimulation, manual", work: 0.25, pe: 0.30, mp: 0.01, mppr: true },
   { cpt: "97035", desc: "Ultrasound", work: 0.21, pe: 0.22, mp: 0.01, mppr: true },
   { cpt: "97110", desc: "Therapeutic exercise", work: 0.45, pe: 0.43, mp: 0.01, mppr: true },
-  { cpt: "97112", desc: "Neuromuscular re-education", work: 0.50, pe: 0.48, mp: 0.02, mppr: true },
+  { cpt: "97112", desc: "Neuromuscular re-education", work: 0.50, pe: 0.48, mp: 0.01, mppr: true },
   { cpt: "97116", desc: "Gait training", work: 0.40, pe: 0.35, mp: 0.01, mppr: true },
   { cpt: "97140", desc: "Manual therapy", work: 0.43, pe: 0.40, mp: 0.01, mppr: true },
   { cpt: "97161", desc: "PT evaluation, low complexity", work: 1.54, pe: 1.30, mp: 0.06, mppr: true },
@@ -2552,12 +2798,124 @@ function rvuUsedBy(rv, contracts) {
     return (pePrv && rv.mppr) || medFs;
   });
 }
-function RvuPage({ contracts, toast }) {
+/* ---------- Medicare RVUs: upload a CMS Relative Value File (CSV) ---------- */
+const rvuRow = (cpt, desc, work, pe, mp) => {
+  const total = r2(work + pe + mp);
+  const bundled = cpt === "97010" || total === 0;
+  return { cpt, desc, work, pe, mp, total, share: total ? pe / total : 0, mppr: /^97/.test(cpt) && !bundled, status: bundled ? "Bundled" : undefined, amount: bundled ? 0 : r2(total * RVU_CF) };
+};
+function splitCsvLine(line) {
+  const out = []; let cur = "", q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+    else if (ch === '"') q = true; else if (ch === ",") { out.push(cur); cur = ""; } else cur += ch;
+  }
+  out.push(cur); return out.map((x) => x.trim());
+}
+/* Reads a CMS PPRRVU-style CSV: finds the header row, then HCPCS / description / work / non-facility PE / MP columns. */
+function parseRvuCsv(text) {
+  const lines = String(text).split(/\r?\n/).filter((l) => l.trim());
+  const hi = lines.findIndex((l) => /hcpcs|cpt/i.test(l) && /work/i.test(l));
+  if (hi < 0) throw new Error("No header row with HCPCS and WORK RVU columns was found.");
+  const h = splitCsvLine(lines[hi]).map((x) => x.toUpperCase());
+  const col = (re) => h.findIndex((x) => re.test(x));
+  const iC = col(/^HCPCS|^CPT|^CODE$/), iM = col(/^MOD/), iD = col(/DESC/), iW = col(/WORK/), iP = col(/NON.?FAC.*PE|^PE RVU|PRACTICE EXPENSE/), iMp = col(/^MP|MALPRACTICE/);
+  if ([iC, iW, iP, iMp].some((i) => i < 0)) throw new Error("The file is missing one of these columns: HCPCS, WORK RVU, NON-FAC PE RVU, MP RVU.");
+  const rows = [];
+  lines.slice(hi + 1).forEach((l) => {
+    const c = splitCsvLine(l); const cpt = (c[iC] || "").toUpperCase();
+    if (!/^[0-9A-Z]\d{3}[0-9A-Z]$/.test(cpt) || (iM >= 0 && c[iM])) return;
+    const n = (i) => { const v = parseFloat(c[i]); return isNaN(v) ? 0 : v; };
+    rows.push(rvuRow(cpt, iD >= 0 ? c[iD] : "", n(iW), n(iP), n(iMp)));
+  });
+  if (!rows.length) throw new Error("No codes were found under the header row.");
+  return rows;
+}
+const RVU_SAMPLE_2026 = ["HCPCS,MOD,DESCRIPTION,WORK RVU,NON-FAC PE RVU,MP RVU",
+  ...RVUS.map((r) => { const bump = { "97110": 0.01, "97112": 0.02, "97140": -0.01, "97530": 0.02, "97161": 0.03, "97750": 0.01 }[r.cpt] || 0; return [r.cpt, "", `"${r.desc}"`, r.work.toFixed(2), (r.pe + bump).toFixed(2), r.mp.toFixed(2)].join(","); }),
+  '97164,,"PT re-evaluation",0.75,0.80,0.03'].join("\n");
+const RVU_STEPS = ["Reading the file", "Finding codes and RVU columns", "Comparing with the current table"];
+function RvuUploadModal({ current, onClose, onPublish }) {
+  const fileRef = useRef(null);
+  const [year, setYear] = useState(current.year + 1);
+  const [pick, setPick] = useState(null); // { name, text } | { name, err }
+  const [stage, setStage] = useState("pick"); // pick | load | review
+  const [step, setStep] = useState(0);
+  const [result, setResult] = useState(null);
+  const take = (list) => { const f = [...list][0]; if (!f) return; if (!/\.csv$|\.txt$/i.test(f.name)) { setPick({ name: f.name, err: "Save the CMS file as CSV, then upload it again." }); return; } const rd = new FileReader(); rd.onload = () => setPick({ name: f.name, text: String(rd.result) }); rd.readAsText(f); };
+  useEffect(() => {
+    if (stage !== "load") return;
+    if (step < RVU_STEPS.length) { const t = setTimeout(() => setStep(step + 1), PACE); return () => clearTimeout(t); }
+    try {
+      const rows = parseRvuCsv(pick.text);
+      const old = Object.fromEntries(current.rows.map((r) => [r.cpt, r]));
+      const changed = rows.filter((r) => old[r.cpt] && Math.abs(old[r.cpt].total - r.total) > 0.0001);
+      const added = rows.filter((r) => !old[r.cpt]);
+      setResult({ rows, changed, added, same: rows.length - changed.length - added.length, old }); setStage("review");
+    } catch (e) { setResult({ err: e.message }); setStage("review"); }
+  }, [stage, step]); // eslint-disable-line
+  if (stage === "load") return (
+    <DSModal width={560} title={"Reading " + pick.name} onClose={() => setStage("pick")} tertiary={{ label: "Cancel", onClick: () => setStage("pick") }}>
+      <div className="acml">
+        <div className="acml-bar" role="progressbar" aria-valuemin={0} aria-valuemax={RVU_STEPS.length} aria-valuenow={step}><span style={{ width: (step / RVU_STEPS.length) * 100 + "%" }} /></div>
+        <div className="acml-list">{RVU_STEPS.map((t, i) => <div key={t} className={"acml-row" + (i < step ? " done" : i === step ? " cur" : "")}>{i < step ? <CheckCircle2 size={18} className="acml-ok" /> : i === step ? <Loader2 size={18} className="spin acml-sp" /> : <Circle size={18} className="acml-wait" />}<span className="grow">{t}</span>{i < step && <span className="acml-done">Done</span>}</div>)}</div>
+      </div>
+    </DSModal>
+  );
+  if (stage === "review") {
+    if (result.err) return (
+      <DSModal width={560} title="This file could not be read" onClose={onClose} tertiary={{ label: "Cancel", onClick: onClose }} primary={{ label: "Choose another file", onClick: () => { setPick(null); setStage("pick"); setStep(0); } }}>
+        <p className="acm-p">{result.err}</p>
+      </DSModal>
+    );
+    const list = [...result.changed, ...result.added];
+    return (
+      <DSModal width={620} title={`Review CY ${year} RVUs`} onClose={onClose} tertiary={{ label: "Cancel", onClick: onClose }} primary={{ label: `Publish CY ${year} RVUs`, onClick: () => onPublish(year, result.rows, pick.name) }}>
+        <p className="acm-p">{result.rows.length} codes found in {pick.name}. {result.changed.length} changed, {result.added.length} new and {result.same} unchanged compared with CY {current.year}.</p>
+        {list.length > 0 && (
+          <div className="rvtbl"><table className="gtbl ctnest">
+            <thead><tr><th>CPT</th><th>Description</th><th className="r">PE RVU</th><th className="r">Total RVU</th><th className="r">National amount</th></tr></thead>
+            <tbody>{list.map((r) => { const o = result.old[r.cpt]; return (
+              <tr key={r.cpt}><td className="mono b">{r.cpt}</td><td>{r.desc}{!o && <> <Chip tone="navy">New</Chip></>}</td>
+                <td className="r mono">{o && o.pe !== r.pe ? <><s className="muted">{o.pe.toFixed(2)}</s> {r.pe.toFixed(2)}</> : r.pe.toFixed(2)}</td>
+                <td className="r mono">{o ? <><s className="muted">{o.total.toFixed(2)}</s> {r.total.toFixed(2)}</> : r.total.toFixed(2)}</td>
+                <td className="r mono">{o ? <><s className="muted">{fmt(o.amount)}</s> {fmt(r.amount)}</> : fmt(r.amount)}</td></tr>
+            ); })}</tbody>
+          </table></div>
+        )}
+      </DSModal>
+    );
+  }
+  return (
+    <DSModal width={600} title="Upload CMS RVU file" onClose={onClose} tertiary={{ label: "Cancel", onClick: onClose }} primary={{ label: "Continue", disabled: !pick || !!pick.err, onClick: () => { setStep(0); setStage("load"); } }}>
+      <div className="acm">
+        <p className="acm-p">Upload the Physician Fee Schedule Relative Value File that CMS publishes each year. The table keeps one version per calendar year.</p>
+        <label className="acm-f"><span className="b">Calendar year</span>
+          <select className="acm-sel" value={year} onChange={(e) => setYear(Number(e.target.value))}>{[current.year + 1, current.year].map((y) => <option key={y} value={y}>CY {y}{y === current.year ? " (replace current)" : ""}</option>)}</select>
+        </label>
+        <div className="acm-drop" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); take(e.dataTransfer.files); }}>
+          <span className="acm-ic"><FileUp size={20} /></span>
+          <div className="acm-dt">Drop the RVU file here</div>
+          <div className="muted">CSV with HCPCS, WORK RVU, NON-FAC PE RVU and MP RVU columns</div>
+          <input ref={fileRef} type="file" accept=".csv,.txt" hidden onChange={(e) => { take(e.target.files); e.target.value = ""; }} />
+          <button className="btn acm-browse" onClick={() => fileRef.current.click()}><Plus size={16} />Browse files</button>
+        </div>
+        {pick && <div className="acm-files"><div className="acm-file"><FileText size={16} /><span className="grow ellip">{pick.name}</span>{pick.err && <span className="neg small">{pick.err}</span>}<button className="icon" aria-label={"Remove " + pick.name} onClick={() => setPick(null)}><X size={14} /></button></div></div>}
+        <div className="acm-links"><button onClick={() => setPick({ name: `PPRRVU${String(year).slice(2)}_JAN.csv`, text: year === current.year ? RVU_SAMPLE_2026.replace(/\n97164.*$/, "") : RVU_SAMPLE_2026 })}><FileText size={16} />Load sample CMS file (CY {year})</button></div>
+      </div>
+    </DSModal>
+  );
+}
+
+function RvuPage({ contracts, toast, rvu, setRvu }) {
+  const [upOpen, setUpOpen] = useState(false);
+  const RVUS_NOW = rvu.rows;
   const [q, setQ] = useState("");
   const [cols, setCols] = useState(() => Object.fromEntries(RVU_COLS.map(([k]) => [k, true])));
   const [selected, setSelected] = useState({});
-  const used = Object.fromEntries(RVUS.map((r) => [r.cpt, rvuUsedBy(r, contracts)]));
-  let rows = RVUS;
+  const used = Object.fromEntries(RVUS_NOW.map((r) => [r.cpt, rvuUsedBy(r, contracts)]));
+  let rows = RVUS_NOW;
   if (q) rows = rows.filter((r) => (r.cpt + " " + r.desc).toLowerCase().includes(q.toLowerCase()));
   const vcols = RVU_COLS.filter(([k]) => cols[k]);
   const n2 = (v) => v.toFixed(2);
@@ -2571,11 +2929,11 @@ function RvuPage({ contracts, toast }) {
   };
   const nSel = rows.filter((r) => selected[r.cpt]).length;
   const allOn = rows.length > 0 && nSel === rows.length;
-  const exportCsv = () => { const pick = rows.filter((r) => selected[r.cpt]); downloadCsv(`medicare_rvus_${RVU_YEAR}.csv`, vcols.map(([, l]) => l), pick.map((r) => vcols.map(([k]) => plain[k](r)))); toast(`Exported ${pick.length} code${pick.length === 1 ? "" : "s"} to medicare_rvus_${RVU_YEAR}.csv`); };
+  const exportCsv = () => { const pick = rows.filter((r) => selected[r.cpt]); downloadCsv(`medicare_rvus_${rvu.year}.csv`, vcols.map(([, l]) => l), pick.map((r) => vcols.map(([k]) => plain[k](r)))); toast(`Exported ${pick.length} code${pick.length === 1 ? "" : "s"} to medicare_rvus_${rvu.year}.csv`); };
   return (
     <div className="page fillpage tp">
-      <TableHeaderBar title="Medicare RVUs" viewLabel={`All codes (${RVUS.length})`} filterOn={false} onFilter={() => toast("Filters are not part of this demo")}
-        config={<ColumnsConfig defs={RVU_COLS} cols={cols} setCols={setCols} />} q={q} setQ={setQ} />
+      <TableHeaderBar title="Medicare RVUs" viewLabel={`All codes (${RVUS_NOW.length})`} action={<div className="sbtn"><button className="sbtn-main" onClick={() => setUpOpen(true)}><Upload size={16} />Upload RVU file</button></div>} filterOn={false} onFilter={() => toast("Filters are not part of this demo")}
+        config={<ColumnsConfig defs={RVU_COLS} cols={cols} setCols={setCols} />} />
       <div className="tblwrap fill">
         <table className="gtbl rvut">
           <thead><tr>
@@ -2593,7 +2951,1113 @@ function RvuPage({ contracts, toast }) {
           </tbody>
         </table>
       </div>
+      {upOpen && <RvuUploadModal current={rvu} onClose={() => setUpOpen(false)} onPublish={(year, rows, name) => { setUpOpen(false); setRvu({ year, rows, source: name + ", uploaded today" }); setSelected({}); toast(`Published CY ${year} RVUs: ${rows.length} codes from ${name}`); }} />}
       <BulkActionsBar count={nSel} onDeselect={() => setSelected({})} icons={[{ label: "Export selected codes (CSV)", Icon: Download, onClick: exportCsv }]} />
+    </div>
+  );
+}
+
+/* ---------- Automation > Automations: Rules tab (from the Air screen). Counts are the ones shown in Air.
+   The Contracts section with Provisions is new: the Round 4 summary nests contract provisions under Rules. ---------- */
+const RULE_SECTIONS = [
+  { h: "Claims", items: [
+    { icon: UserRound, t: "Athelas claim assignment", n: 0, d: "Assign claims owned by Athelas and payers." },
+    { icon: ListX, t: "Billing", n: 91, d: "Rules that create and modify submission payloads when a claim is created or updated." },
+    { icon: Code, t: "Coding", n: 0, d: "Rules that drive coding suggestions." },
+    { icon: Shield, t: "Submission blocking", n: 327, d: "Block claims from being submitted after import and processing." },
+    { icon: UserRound, t: "Claim assignment", n: 1, d: "Assign claims owned by the site and patient." },
+  ] },
+  { h: "Appointments", items: [
+    { icon: CalendarDays, t: "Appointments", n: 20, d: "Rules triggered on appointment events." },
+    { icon: FileText, t: "Clinical documentation", n: 0, d: "Rules over EHR clinical notes." },
+    { icon: BadgeCheck, t: "Eligibility", n: 93, d: "Rules over eligibility responses." },
+    { icon: ReceiptText, t: "Post-visit PR", n: 5, d: "Patient-responsibility rules after the visit." },
+    { icon: Banknote, t: "Pre-visit PR", n: 278, d: "Patient-responsibility rules before the visit." },
+  ] },
+  { h: "Remittance", items: [
+    { icon: FilePen, t: "Adjustments", n: 179, d: "Adjustment rules applied after remit posting." },
+    { icon: Landmark, t: "Bank deposits", n: 100, d: "Rules around bank deposits." },
+    { icon: Newspaper, t: "Claim remit posting", n: 302, d: "Rules for claim-level remit posting." },
+    { icon: ClipboardPlus, t: "Encounter adjustments", n: 16, d: "Adjustments at the encounter level." },
+    { icon: ReceiptText, t: "Remittance posting", n: 235, d: "Rules that modify how a remittance is used to post to a claim." },
+  ] },
+  { h: "Import", items: [
+    { icon: Pencil, t: "Claim modifying", n: 4, d: "Rules for splitting, editing, and removing procedures during import." },
+    { icon: LogIn, t: "Import normalization", n: 1, d: "Clean-up rules for importing external EHR data into RCM." },
+    { icon: BadgeCheck, t: "Claim blocking", n: 8, d: "Block claims from being created during import." },
+  ] },
+  { h: "Other", items: [
+    { icon: NotebookText, t: "PT note types", n: 1, d: "Rules over PT note types." },
+    { icon: LayoutGrid, t: "Templates", n: 20, d: "Template-driven rules." },
+  ] },
+];
+/* Provisions from payer contracts, grouped by what they do to the expected amount */
+const PROV_TYPES = [
+  { k: "seq", icon: Percent, t: "Sequestration", d: "Medicare payment cut of 2% of its share.", test: (x) => /sequestration/i.test(x) },
+  { k: "mppr", icon: ArrowDownWideNarrow, t: "Multiple procedure reduction", d: "MPPR: the unit with the highest PE RVU is paid in full, the practice-expense part of others is cut.", test: (x) => /practice-expense|MPPR/i.test(x) },
+  { k: "units", icon: Hash, t: "Unit limits", d: "Cap the eligible units paid per visit.", test: (x) => /at most \d+ units|\b\d highest/i.test(x) },
+  { k: "cap", icon: Layers, t: "Visit rates and caps", d: "Flat visit rates and lesser-of caps on a visit.", test: (x) => /flat|per visit|lower|whichever|\bcap\b/i.test(x) },
+  { k: "carve", icon: Scissors, t: "Carve-outs", d: "Codes paid at their own rate on top of the visit rate.", test: (x) => /carved out|carve/i.test(x) },
+  { k: "mod", icon: Percent, t: "Modifier reductions", d: "CQ and CO assistant reductions and other modifier rules.", test: (x) => /\bCQ\b|\bPTA\b|modifier/i.test(x) },
+  { k: "esc", icon: TrendingUp, t: "Escalators", d: "Annual rate increases written in the contract.", test: (x) => /escalat|\b(rise|increase)s?\b/i.test(x) },
+  { k: "appeal", icon: CalendarClock, t: "Appeal windows", d: "Deadlines to dispute an underpayment with each payer.", test: (x, t) => t.category === "Appeals" },
+  { k: "state", icon: MapPin, t: "State and authorization", d: "State requirements and authorization limits that hold claims.", test: (x, t) => t.category === "State" || t.category === "Authorization" || t.category === "License" },
+];
+const provTypeOf = (t) => { const x = `${t.summary} ${t.when || ""} ${t.then || ""}`; return (PROV_TYPES.find((p) => p.test(x, t)) || PROV_TYPES[PROV_TYPES.length - 1]).k; };
+/* ---------- Automations > Rules > a rule type: full-page list of its rules (Air pattern) ----------
+   Billing rows follow the Air Billing screen. Provisions are built from the contracts in the demo. */
+const BILLING_RULES = [
+  ["BIL-14", "Athelas WPT", "Passed", "Override Site NPI for Three Procedure Claims Automatically", "Override site NPI and billing NPI", 0, "D"],
+  ["BIL-160", "Athelas", "Published", "Flags Replace ICD-10 code M50.92 with M50.90", "Substitute Icd10 Code", 0, "D"],
+  ["BIL-207", "Athelas", "Published", "Override Premera Place of Service 10 to 2", "Override place of service code", 0, "D"],
+  ["BIL-208", "Athelas", "Published", "If the payer is PREMERA BLUE CROSS, substitute modifier on all procedures", "Substitute Modifier On All Procedures", 0, "D"],
+  ["BIL-240", "Athelas", "Published", "Fix procedure diagnosis code pointers to valid levels", "Fix All Procedures Diagnosis Code Pointers", 0, "D"],
+  ["BIL-250", "Athelas", "Published", "Replace Discontinued CPT 73550 with 73551", "Substitute Cpt Codes", 0, "D"],
+  ["BIL-251", "Athelas", "Published", "Replace discontinued CPT 97001 with CPT 97162", "Substitute Cpt Codes", 0, "D"],
+  ["BIL-252", "Athelas", "Published", "Replace deleted CPT code 99201 with 99202", "Substitute Cpt Codes", 0, "D"],
+  ["BIL-264", "Athelas", "Published", "Strip Invalid Characters From Address Lines", "Revalidate Addresses", 0, "D"],
+  ["BIL-271", "Athelas", "Published", "Correct Procedure Diagnosis Code Pointers", "Remove Out Of Range Procedure Pointers", 1, "D"],
+  ["BIL-388", "Athelas", "Published", "Replace XBP prefix with P9H for payer 4112", "Replace Member Id Prefix", 0, "PD"],
+  ["BIL-488", "Athelas", "Published", "Set Place of Service Home for Home Visit CPT Codes", "Override place of service code", 0, "P"],
+  ["BIL-1081", "Athelas", "Published", "Auto-populate blank procedure descriptions with the CPT description", "Fill In Blank Procedure Descriptions", 0, ""],
+  ["BIL-1087", "Athelas", "Published", "Replace discontinued CPT S0020 with J0665 and units", "Substitute Cpt Codes", 0, ""],
+  ["BIL-1093", "Athelas", "Published", "Replace deprecated OT reevaluation code 97004 with 97168", "Substitute Cpt Codes", 0, ""],
+  ["BIL-1112", "Athelas", "Published", "Remove hyphens from member ID for claim submission", "Find And Replace Text In Member Id", 0, ""],
+  ["BIL-1351", "Athelas", "Published", "Populate J1100 procedure description from CPT", "Fill In Blank Procedure Descriptions", 0, "TN"],
+  ["BIL-1632", "Athelas", "Published", "Fill J3301 procedure description on resubmission", "Fill In Blank Procedure Descriptions", 0, "TN"],
+  ["BIL-1944", "Athelas", "Published", "Add Claim Level Adjustments for Georgia Medicaid", "[FLAG-BASED] Add claim level adjustment", 0, "D"],
+  ["BIL-15119", "Athelas", "Published", "Replace retired J2370 HCPCS code with J2371", "Substitute Cpt Codes", 0, "JM"],
+].map(([id, scope, state, name, action, more, owner]) => ({ id, scope, scopeIcon: scope === "Athelas" ? Globe : Building2, state, status: "Active", name, calcs: [{ icon: Workflow, label: action }], more, summary: "", owner, pri: null }));
+const OWNERS = ["MA", "SY", "SP", "RC", "KS", "LR"];
+function provCalc(t, c) {
+  const x = `${t.summary} ${t.when || ""} ${t.then || ""}`, k = provTypeOf(t);
+  const money = (x.match(/\$\d+(?:\.\d+)?/) || [])[0], pct = (x.match(/\d+(?:\.\d+)?%/) || [])[0], days = (x.match(/(\d+) days/) || [])[1];
+  if (k === "seq") return [{ icon: Percent, label: "Sequestration · 2%" }];
+  if (k === "mppr") return [{ icon: Percent, label: "MPPR · 50% of PE" }];
+  if (k === "units") return [{ icon: Hash, label: "Unit max · " + ((x.match(/(\d+) (?:highest|units|eligible)/) || [])[1] || 4) }];
+  if (k === "cap") return [{ icon: /lower|whichever|cap/i.test(x) ? ArrowDownWideNarrow : Layers, label: (/lower|whichever|cap/i.test(x) ? "Visit cap · " : "Base rate · ") + (money || "contract") }];
+  if (k === "carve") { const codes = [...new Set(x.match(/97\d{3}/g) || [])]; return [{ icon: Scissors, label: "Carve-out · " + (codes[0] || "") }, ...codes.slice(1, 2).map((cd) => ({ icon: Scissors, label: "Carve-out · " + cd }))]; }
+  if (k === "mod") return [{ icon: Percent, label: "Modifier CQ · " + (pct || c.ptaPct + "%") }];
+  if (k === "esc") return [{ icon: TrendingUp, label: "Escalator · +" + (pct || c.escalatorPct + "%") }];
+  if (k === "appeal") return [{ icon: CalendarClock, label: "Appeal · " + (days || "") + " days" }];
+  return [{ icon: MapPin, label: "Hold claim" }];
+}
+function provName(t, c) {
+  if (t.title) return t.title;
+  const x = `${t.summary} ${t.when || ""} ${t.then || ""}`, k = provTypeOf(t);
+  const money = (x.match(/\$\d+(?:\.\d+)?/) || [])[0], pct = (x.match(/\d+(?:\.\d+)?%/) || [])[0], days = (x.match(/(\d+) days/) || [])[1];
+  const m2 = (v) => (v ? "$" + Number(v.slice(1)).toFixed(2) : "");
+  if (k === "seq") return "Medicare sequestration (2% of Medicare share)";
+  if (k === "mppr") return "MPPR multi-unit therapy reduction (50% PE)";
+  if (k === "units") return "Unit maximum per visit (" + ((x.match(/(\d+) (?:highest|units|eligible)/) || [])[1] || 4) + " units)";
+  if (k === "cap") return /lower|whichever|cap/i.test(x) ? `Visit cap, lesser of (${m2(money)})` : `Flat visit rate (${m2(money)})`;
+  if (k === "carve") return /97750/.test(x) ? "FCE carve-out (97750, $350.00)" : "Work hardening carve-out ($250 + $100 per added hour)";
+  if (k === "mod") return `PTA / OTA assistant modifier (CQ, ${pct || c.ptaPct + "%"})`;
+  if (k === "esc") return `Annual rate escalator (+${pct || c.escalatorPct + "%"})`;
+  if (k === "appeal") return `Appeal window (${days} days)`;
+  return ruleTitle(c, t);
+}
+/* Only the six scenarios in "[ATI] Pricing Engine Designs" (Notion, Dec 18), one sample contract each. Appeal windows are not pricing provisions. */
+const SCENARIO_OF = { granite: 1, bayview: 2, pioneer: 3, lakeshore: 4, meridian: 5, coastal: 6 };
+const allProvTerms = (contracts) => contracts.slice().sort((a, b) => (SCENARIO_OF[a.id] || 99) - (SCENARIO_OF[b.id] || 99) || String(a.number).localeCompare(String(b.number))).flatMap((c) => (c.terms || []).filter((t) => t.category !== "Appeals").map((t, i) => ({ t, c, i })));
+const scenarioTerms = (contracts) => contracts.filter((c) => SCENARIO_OF[c.id]).sort((a, b) => SCENARIO_OF[a.id] - SCENARIO_OF[b.id]).flatMap((c) => (c.terms || []).filter((t) => t.category !== "Appeals").map((t, i) => ({ t, c, i })));
+/* Provision IDs stay fixed: the ones on file get PRV-101 and up in scenario order; approved provisions keep their request ID */
+let PRV_IDS = null;
+let PRV_NEXT = 301;
+const prvIdOf = (t) => { if (t.prvId) return t.prvId; if (!PRV_IDS) { PRV_IDS = {}; allProvTerms(DEFAULT_CONTRACTS).forEach(({ t: x }, k) => { PRV_IDS[x.id] = "PRV-" + (101 + k); }); } if (!PRV_IDS[t.id]) PRV_IDS[t.id] = "PRV-" + PRV_NEXT++; return PRV_IDS[t.id]; };
+function provRows(contracts, ruleOn) {
+  let n = 100;
+  return allProvTerms(contracts).map(({ t, c, i }) => {
+    const calcs = provCalc(t, c);
+    return { cid: c.id, tid: t.id, start: t.start || "", end: t.end || "", cStart: c.effectiveStart, cEnd: c.effectiveEnd, id: prvIdOf(t) + (++n ? "" : ""), scope: c.masterPayer, scopeIcon: Building2, contract: SCENARIO_OF[c.id] ? `${c.number}, scenario ${SCENARIO_OF[c.id]}` : c.number, state: "Published", status: t.ruleKey && !SCENARIO_OF[c.id] && ruleOn && !ruleOn[c.id + ":" + t.ruleKey] ? "Inactive" : "Active", name: provName(t, c), calcs: calcs.slice(0, 1), more: calcs.length - 1, summary: t.summary, owner: OWNERS[(n + i) % OWNERS.length], pri: i };
+  });
+}
+/* ---------- Create New Rule / Provision: full-view builder ----------
+   Fields follow the Air rule editor (General, Description, Conditions). Layout, buttons, fields and resizing follow the
+   full view in bulk.jsx (Create Appeal Packages): top bar with actions, a collapsible list of rules on the left, the editor
+   in the middle and a resizable preview panel on the right. */
+function DsBtn({ kind = "primary", size = "s", children, prefix, suffix, className = "", ...rest }) {
+  return <button type="button" className={`dsbtn ${kind} ${size} ${className}`} {...rest}>{prefix}{children}{suffix}</button>;
+}
+let DSF_N = 0;
+function DsField({ label, value, onChange, type = "text", options, disabled, wide, helper, error, rows = 3, placeholder, required }) {
+  const id = useMemo(() => "dsf-" + ++DSF_N, []);
+  const ch = (v) => onChange && onChange(v);
+  let control;
+  if (type === "area") control = <textarea id={id} rows={rows} value={value} placeholder={placeholder} disabled={disabled} onChange={(e) => ch(e.target.value)} />;
+  else if (type === "select") control = <><select id={id} value={value} disabled={disabled} onChange={(e) => ch(e.target.value)}>{(options || []).map((o) => (Array.isArray(o) ? <option key={o[0]} value={o[0]}>{o[1]}</option> : <option key={o}>{o}</option>))}</select><ChevronDown size={18} className="dsf-ic" aria-hidden="true" /></>;
+  else control = <input id={id} type={type === "date" ? "date" : "text"} value={value} placeholder={placeholder} disabled={disabled} onChange={(e) => ch(e.target.value)} />;
+  return (
+    <div className={"dsf" + (wide ? " wide" : "") + (error ? " err" : "") + (disabled ? " dis" : "")}>
+      <label className="dsf-l" htmlFor={id}>{label}{required && <span className="dsf-req"> *</span>}</label>
+      <div className={"dsf-box" + (type === "area" ? " area" : "")}>{control}</div>
+      {(helper || error) && <span className="dsf-h">{error || helper}</span>}
+    </div>
+  );
+}
+function PbResizer({ label, value, min, max, onChange, side = "right" }) {
+  const start = (ev) => {
+    ev.preventDefault(); const x0 = ev.clientX, v0 = value;
+    const move = (e) => onChange(Math.max(min, Math.min(max, v0 + (side === "right" ? 1 : -1) * (e.clientX - x0))));
+    const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); document.body.style.cursor = ""; };
+    window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); document.body.style.cursor = "col-resize";
+  };
+  const key = (e) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); onChange(Math.max(min, Math.min(max, value + ((e.key === "ArrowRight") === (side === "right") ? 24 : -24)))); } };
+  return <span className={"pbrs pbrs-" + side} role="separator" aria-orientation="vertical" aria-label={label} aria-valuenow={Math.round(value)} aria-valuemin={min} aria-valuemax={max} tabIndex={0} onMouseDown={start} onKeyDown={key} onDoubleClick={() => onChange(null)} title="Drag to resize. Double-click to reset." />;
+}
+const COND_FIELDS = { provisions: ["CPT code", "Plan", "Line of business", "Modifier", "Units on the visit", "Date of service", "Place of service"], other: ["Payer", "CPT code", "Modifier", "Place of service", "Diagnosis code", "Member ID", "Site"] };
+const COND_OPS = ["is", "is not", "is any of", "is greater than", "is on or after"];
+const CALC_KINDS = [["flat", "Flat rate per visit", "$ per visit"], ["carve2", "Work hardening carve-out", "$250 first 2 hours + $100 per added hour"], ["seq", "Medicare sequestration", "% of Medicare share"], ["base", "Base rate", "$"], ["cap", "Visit cap, lesser of", "$"], ["mppr", "Multiple procedure reduction (MPPR)", "% of PE"], ["units", "Unit maximum per visit", "units"], ["carve", "Carve-out rate", "$ per service"], ["mod", "Modifier reduction", "% paid"], ["esc", "Annual escalator", "% per year"], ["appeal", "Appeal window", "days"]];
+const RULE_ACTIONS = ["Substitute CPT codes", "Override place of service code", "Fill in blank procedure descriptions", "Replace member ID prefix", "Substitute modifier on all procedures"];
+/* New provisions start from Scenario 1 of "[ATI] Pricing Engine Designs": Flat Price per Visit Contract.
+   $110 per visit; a claim with 97110 x2, 97112 x1 and 97140 x1 billed at $40 per unit ($160) is expected to pay $110. */
+const newRule = (type, n, empty) => {
+  const prov = type === "provisions" && !empty;
+  return {
+    id: "nr" + Date.now() + n, type, on: true, match: "ALL",
+    title: prov ? "Flat visit rate ($110.00)" : "", priority: prov ? "0" : "", scope: prov ? "granite" : "",
+    reason: prov ? "Section 4.1 of the Granite agreement pays each visit a flat $110, whatever codes or units are billed." : "",
+    explain: prov ? "Expected allowed is $110.00 per visit. Example: 97110 x2, 97112 x1 and 97140 x1 billed at $40.00 per unit ($160.00) is expected to pay $110.00." : "",
+    conds: prov ? [{ field: "Plan", op: "is", value: "Granite PPO" }, { field: "CPT code", op: "is any of", value: "97110, 97112, 97140" }] : [{ field: "", op: "", value: "" }],
+    calc: { kind: type === "provisions" ? "flat" : RULE_ACTIONS[0], value: prov ? "110" : "" }, start: "", end: "",
+  };
+};
+const ruleErrors = (r) => [!r.reason.trim() && "Reason For Rule: Reason for rule is required", !r.explain.trim() && "Explanation Of Rule: Explanation of rule is required", r.type === "provisions" && !r.scope && "Scope: Choose the contract this provision belongs to"].filter(Boolean);
+function ruleSentence(r, contracts) {
+  const c = contracts.find((x) => x.id === r.scope);
+  const conds = r.conds.filter((x) => x.field && x.op);
+  const when = conds.length ? conds.map((x) => `${x.field.split(" ").map((w) => (w === w.toUpperCase() ? w : w.toLowerCase())).join(" ")} ${x.op} ${x.value || "…"}`).join(r.match === "ALL" ? " and " : " or ") : "every claim line" + (c ? ` on ${c.masterPayer}` : "");
+  const k = CALC_KINDS.find((x) => x[0] === r.calc.kind), v = r.calc.value || "…";
+  const then = r.type !== "provisions" ? r.calc.kind : { seq: `Reduce Medicare's payment by ${v}% of its 80% share`, carve2: "Add $250 for the first 2 hours (97545) and $100 for each added hour (97546), on top of the visit rate", flat: `Pay a flat $${isNaN(Number(v)) ? v : Number(v).toFixed(2)} per visit, whatever codes or units are billed`, base: `Pay the contracted base rate of $${isNaN(Number(v)) ? v : Number(v).toFixed(2)} per unit, up to billed charges`, cap: `Cap the visit at the lesser of the fee schedule total or $${v}`, mppr: `Cut ${v}% of the practice-expense portion of secondary units`, units: `Pay at most ${v} units per visit`, carve: `Pay $${v} per service on top of the visit rate`, mod: `Pay ${v}% of the contracted rate`, esc: `Increase the contracted rate by ${v}% each year`, appeal: `Set the appeal deadline to ${v} days after the remittance date` }[r.calc.kind];
+  return { when: when.charAt(0).toUpperCase() + when.slice(1), then, kindLabel: k ? k[1] : r.calc.kind };
+}
+/* ---------- Dry run for a provision (Test tab). Scope, claim picker, run, then results per claim (Air dry run pattern).
+   Test claims: the Notion Scenario 1 claim (97110 x2, 97112, 97140 at $40 a unit) and a few variations, plus real demo claims for that contract. ---------- */
+function testClaimsFor(c) {
+  if (!c) return [];
+  const p = (c.plans || [])[0] || {};
+  const mk = (id, patient, dos, plan, lob, spec, per) => ({ id, patient, dos, plan, group: lob, cq: false, lines: spec.map(([cpt, units]) => ({ cpt, units, billed: r2((per || CHARGE[cpt] || 60) * units) })) });
+  const base = 27034500 + (c.number || "").split("-").pop() * 1;
+  const test = [
+    mk("CLM-" + (base + 1), "Test patient A", "2026-11-12", p.plan, p.payerGroup, [["97110", 2], ["97112", 1], ["97140", 1]], 40),
+    mk("CLM-" + (base + 2), "Test patient B", "2026-11-14", p.plan, p.payerGroup, [["97530", 2], ["97110", 2], ["97140", 1], ["97010", 1]]),
+    mk("CLM-" + (base + 3), "Test patient C", "2026-11-18", "Other payer PPO", "Commercial", [["97110", 1], ["97140", 1]]),
+    mk("CLM-" + (base + 4), "Test patient D", "2026-11-20", p.plan, p.payerGroup, [["97750", 1], ["97545", 1], ["97546", 2], ["97110", 1]]),
+  ];
+  const real = CLAIMS.filter((d) => d.contractId === c.id).slice(0, 12).map((d) => ({ ...d, patient: d.patient }));
+  return [...test, ...real];
+}
+function condActual(field, d) {
+  const codes = [...new Set(d.lines.map((l) => l.cpt))];
+  return { "CPT code": codes.join(", "), Plan: d.plan || "None", "Line of business": d.group || "None", Modifier: d.cq ? "CQ" : "None", "Units on the visit": String(d.lines.reduce((s2, l) => s2 + l.units, 0)), "Date of service": d.dos, "Place of service": "Office (11)" }[field] || "None";
+}
+function condMet(x, d) {
+  const act = condActual(x.field, d), vals = String(x.value || "").split(/,\s*/).map((v) => v.trim().toLowerCase()).filter(Boolean);
+  const list = act.toLowerCase().split(/,\s*/);
+  if (x.field === "CPT code") {
+    if (x.op === "is not") return !vals.some((v) => list.includes(v));
+    return vals.some((v) => list.includes(v));
+  }
+  if (x.op === "is greater than") return Number(act) > Number(x.value);
+  if (x.op === "is on or after") return act >= x.value;
+  if (x.op === "is not") return !vals.includes(act.toLowerCase());
+  return vals.includes(act.toLowerCase());
+}
+function lineRate(c, d, cpt) {
+  const rows = (c.rows || []).filter((r) => r.cpt === cpt || r.cpt === "All PT codes");
+  const row = rows.find((r) => r.plan === d.plan) || rows[0];
+  if (row && row.method !== "per_visit") { const a = calcUnit(row, c, d.dos, {}, false).amount; if (a != null) return a; }
+  const rv = RVUS.find((x) => x.cpt === cpt);
+  return rv ? rv.amount : null;
+}
+function dryRunOne(r, c, d) {
+  const conds = r.conds.filter((x) => x.field && x.op);
+  const checks = conds.map((x) => ({ x, ok: condMet(x, d), actual: condActual(x.field, d) }));
+  const met = checks.length ? (r.match === "ALL" ? checks.every((k) => k.ok) : checks.some((k) => k.ok)) : true;
+  const billed = r2(d.lines.reduce((s2, l) => s2 + l.billed, 0));
+  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan);
+  const units = d.lines.flatMap((l) => Array.from({ length: l.units }, () => ({ cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0 })));
+  const before = flatRow ? flatRow.flat : r2(units.reduce((s2, u) => s2 + u.rate, 0));
+  const v = Number(r.calc.value) || 0, k = r.calc.kind;
+  let after = before, how = "";
+  if (met) {
+    if (k === "flat") { after = v; how = `Paid once for the visit at $${v.toFixed(2)}, whatever codes or units were billed.`; }
+    else if (k === "base") { const codes = (conds.find((x) => x.field === "CPT code") || {}).value; const set = codes ? codes.split(/,\s*/) : null; after = r2(d.lines.reduce((s2, l) => s2 + (!set || set.includes(l.cpt) ? Math.min(l.billed, v * l.units) : (lineRate(c, d, l.cpt) || 0) * l.units), 0)); how = `Matching lines paid $${v.toFixed(2)} a unit, up to their billed charges.`; }
+    else if (k === "cap") { after = Math.min(before, v); how = before > v ? `The visit total of ${fmt(before)} is over the cap, so it pays $${v.toFixed(2)}.` : `The visit total of ${fmt(before)} is under the cap, so it pays the fee schedule.`; }
+    else if (k === "units") { const keep = [...units].sort((a, b) => b.rate - a.rate).slice(0, v || 4); after = r2(keep.reduce((s2, u) => s2 + u.rate, 0)); how = units.length > (v || 4) ? `${units.length} units billed. The ${v || 4} highest-paying units are paid and the rest are denied.` : `${units.length} units billed, within the limit.`; }
+    else if (k === "mppr") { const pe = (cpt) => (RVUS.find((x) => x.cpt === cpt) || { pe: 0, share: 0 }); const sorted = [...units].sort((a, b) => pe(b.cpt).pe - pe(a.cpt).pe); after = r2(sorted.reduce((s2, u, i) => s2 + (i === 0 || u.cpt === "97010" ? u.rate : u.rate - ((v || 50) / 100) * pe(u.cpt).share * u.rate), 0)); how = `The unit with the highest PE RVU (${sorted[0] ? sorted[0].cpt : ""}) is paid in full. The practice-expense part of each other unit is cut ${v || 50}%.`; }
+    else if (k === "carve") { const codes = ((conds.find((x) => x.field === "CPT code") || {}).value || "97750").split(/,\s*/); const n = d.lines.filter((l) => codes.includes(l.cpt)).reduce((s2, l) => s2 + l.units, 0); after = r2(before + v * n); how = n ? `${n} carved-out ${n === 1 ? "unit" : "units"} paid at $${v.toFixed(2)} on top of the visit.` : "No carved-out codes on this claim."; }
+    else if (k === "mod") { after = d.cq ? r2((before * (v || 85)) / 100) : before; how = d.cq ? `Lines carry modifier CQ, so they pay ${v || 85}%.` : "No CQ modifier on this claim."; }
+    else if (k === "esc") { after = r2(before * (1 + (v || 0) / 100)); how = `The contracted rate goes up ${v}% for this date of service.`; }
+    else if (k === "appeal") { how = `The appeal deadline is ${v} days after the remittance date. The expected amount does not change.`; }
+  }
+  return { d, checks, met, billed, before, after, how };
+}
+/* "All provisions" dry run: every provision on the contract runs in priority order, each starting from the amount the
+   previous one left. Existing provisions are read from their wording; the one being built uses its own fields. */
+function termAsRule(t, c, i) {
+  const x = `${t.summary} ${t.when || ""} ${t.then || ""}`, k = provTypeOf(t);
+  const money = Number((x.match(/\$(\d+(?:\.\d+)?)/) || [])[1] || 0), pct = Number((x.match(/(\d+(?:\.\d+)?)%/) || [])[1] || 0), days = Number((x.match(/(\d+) days/) || [])[1] || 0);
+  const plans = (c.plans || []).map((p) => p.plan).join(", ");
+  const conds = [{ field: "Plan", op: "is any of", value: plans }];
+  let calc = { kind: "appeal", value: days };
+  if (k === "seq") calc = { kind: "seq", value: 2 };
+  else if (k === "mppr") calc = { kind: "mppr", value: 50 };
+  else if (k === "units") calc = { kind: "units", value: Number((x.match(/(\d+) (?:highest|units|eligible)/) || [])[1] || 4) };
+  else if (k === "cap") calc = /lower|whichever|cap/i.test(x) ? { kind: "cap", value: money } : { kind: "flat", value: money };
+  else if (k === "carve") { if (/97545|97546/.test(x)) { calc = { kind: "carve2", value: 0 }; conds.push({ field: "CPT code", op: "is any of", value: "97545, 97546" }); } else { calc = { kind: "carve", value: money }; conds.push({ field: "CPT code", op: "is any of", value: "97750" }); } }
+  else if (k === "mod") calc = { kind: "mod", value: pct || c.ptaPct || 85 };
+  else if (k === "esc") calc = { kind: "esc", value: pct || c.escalatorPct || 0 };
+  if (t.calcSpec) return { title: provName(t, c), priority: String(t.priority != null ? t.priority : i), match: t.calcSpec.match || "ALL", conds: [conds[0], ...t.calcSpec.conds], calc: t.calcSpec.calc, existing: true, start: t.start || "", end: t.end || "", tid: t.id };
+  return { title: provName(t, c), priority: String(t.priority != null ? t.priority : i), match: "ALL", conds, calc, existing: true, start: t.start || "", end: t.end || "", tid: t.id };
+}
+function applyStep(st, r, d) {
+  const v = Number(r.calc.value) || 0, k = r.calc.kind, amt = (s) => r2((s.visit != null ? s.visit : s.units.reduce((a, u) => a + u.rate, 0) * (s.cap != null ? 1 : 1)) + s.extra);
+  const s = { ...st, units: st.units.map((u) => ({ ...u })) };
+  let how = "";
+  if (k === "flat") { s.visit = v; how = `Paid once for the visit at $${v.toFixed(2)}.`; }
+  else if (k === "base") { const codes = ((r.conds.find((x) => x.field === "CPT code") || {}).value || "").split(/,\s*/).filter(Boolean); s.units.forEach((u) => { if (!codes.length || codes.includes(u.cpt)) u.rate = Math.min(v, u.billed); }); how = `Matching units paid $${v.toFixed(2)}, up to billed.`; }
+  else if (k === "cap") { const sum = r2(s.units.reduce((a, u) => a + u.rate, 0)); if (sum > v) { s.visit = v; how = `Visit total ${fmt(sum)} is over the cap, so it pays $${v.toFixed(2)}.`; } else how = `Visit total ${fmt(sum)} is under the cap.`; }
+  else if (k === "units") { const n = v || 4; if (s.units.length > n) { s.units = [...s.units].sort((a, b) => b.rate - a.rate).slice(0, n); how = `${st.units.length} units billed. The ${n} highest-paying are kept.`; } else how = `${s.units.length} units, within the limit.`; }
+  else if (k === "mppr") { const pe = (cpt) => RVUS.find((x) => x.cpt === cpt) || { pe: 0, share: 0 }; const order = s.units.map((u, i) => i).sort((a, b) => pe(s.units[b].cpt).pe - pe(s.units[a].cpt).pe); order.forEach((ix, j) => { const u = s.units[ix]; if (j > 0 && u.cpt !== "97010") u.rate = r2(u.rate - ((v || 50) / 100) * pe(u.cpt).share * u.rate); }); how = s.units.length > 1 ? `Highest PE RVU unit (${s.units[order[0]].cpt}) paid in full; others cut ${v || 50}% of PE.` : "Only one unit, so nothing is reduced."; }
+  else if (k === "carve") { const codes = ((r.conds.find((x) => x.field === "CPT code") || {}).value || "97750").split(/,\s*/); const n = d.lines.filter((l) => codes.includes(l.cpt)).reduce((a, l) => a + l.units, 0); s.extra += v * n; how = n ? `${n} carved-out ${n === 1 ? "unit" : "units"} added at $${v.toFixed(2)}.` : "No carved-out codes."; }
+  else if (k === "carve2") { const n45 = d.lines.filter((l) => l.cpt === "97545").reduce((a, l) => a + l.units, 0), n46 = d.lines.filter((l) => l.cpt === "97546").reduce((a, l) => a + l.units, 0); s.extra += 250 * n45 + 100 * n46; how = n45 + n46 ? `Work hardening added: ${n45} × $250 and ${n46} × $100.` : "No work hardening codes."; }
+  else if (k === "mod") { if (d.cq) { s.units.forEach((u) => (u.rate = r2((u.rate * v) / 100))); if (s.visit != null) s.visit = r2((s.visit * v) / 100); how = `CQ lines pay ${v}%.`; } else how = "No CQ modifier."; }
+  else if (k === "esc") { s.units.forEach((u) => (u.rate = r2(u.rate * (1 + v / 100)))); if (s.visit != null) s.visit = r2(s.visit * (1 + v / 100)); how = `Rates up ${v}%.`; }
+  else if (k === "seq") { const f = 1 - 0.8 * (v || 2) / 100; s.units.forEach((u) => (u.rate = r2(u.rate * f))); if (s.visit != null) s.visit = r2(s.visit * f); s.extra = r2(s.extra * f); how = `Medicare's 80% share cut ${v || 2}% (1.6% of allowed).`; }
+  else if (k === "appeal") { how = `Appeal deadline set to ${v} days after the remittance. No change to the amount.`; }
+  return { s, before: amt(st), after: amt(s), how };
+}
+function dryRunAll(rule, c, d) {
+  const existing = allProvTerms([c]).map(({ t, i }) => termAsRule(t, c, i)).concat((c.terms || []).filter((t) => t.category === "Appeals").map((t) => ({ ...termAsRule(t, c, 9), priority: "9" })));
+  const mine = { ...rule, title: rule.title || "Untitled provision", priority: rule.priority === "" ? "99" : rule.priority, isNew: true };
+  const all = [...existing, mine].map((r, i) => ({ r, i })).sort((a, b) => Number(a.r.priority) - Number(b.r.priority) || (a.r.isNew ? 1 : 0) - (b.r.isNew ? 1 : 0) || a.i - b.i).map((x) => x.r);
+  const units = d.lines.flatMap((l) => Array.from({ length: l.units }, () => ({ cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
+  let st = { units, visit: null, extra: 0 };
+  const start = r2(units.reduce((a, u) => a + u.rate, 0));
+  const steps = all.map((r) => {
+    const conds = r.conds.filter((x) => x.field && x.op);
+    const checks = conds.map((x) => ({ x, ok: condMet(x, d), actual: condActual(x.field, d) }));
+    const met = !checks.length || (r.match === "ALL" ? checks.every((k) => k.ok) : checks.some((k) => k.ok));
+    if (!met) return { r, met, checks, before: null, after: null, how: "" };
+    const out = applyStep(st, r, d); st = out.s;
+    return { r, met, checks, before: out.before, after: out.after, how: out.how };
+  });
+  const last = [...steps].reverse().find((x) => x.met);
+  return { d, steps, start, final: last ? last.after : start, billed: r2(d.lines.reduce((a, l) => a + l.billed, 0)), any: steps.some((x) => x.met) };
+}
+function ChainResults({ runs, noun }) {
+  const [ci, setCi] = useState(0);
+  const [open, setOpen] = useState(null);
+  const run = runs[Math.min(ci, runs.length - 1)];
+  const openKey = open == null ? run.steps.findIndex((x) => x.r.isNew) : open;
+  const delta = (x) => { const d = r2(x.after - x.before); return d === 0 ? "No change to the amount" : (d > 0 ? "+" : "−") + fmt(Math.abs(d)); };
+  return (
+    <div className="dr-res">
+      <div className="dr-sum"><span className="b">{runs.filter((x) => x.any).length} of {runs.length} claims triggered at least one provision</span></div>
+      <div className="cr-tabs" role="tablist" aria-label="Claims">
+        {runs.map((x, i) => (
+          <button key={x.d.id} type="button" role="tab" aria-selected={i === ci} className={"cr-tab" + (i === ci ? " on" : "")} onClick={() => { setCi(i); setOpen(null); }}>
+            <span className={"cr-dot" + (x.any ? " ok" : "")} aria-hidden="true" /><span className="cr-id">{x.d.id.replace("CLM-", "")}</span><span className="cr-pt">{x.d.patient.replace("Test patient ", "Patient ")}</span>
+          </button>
+        ))}
+      </div>
+      <div className="cr-res">
+        <div className="cr-meta">{run.d.plan} · {ctDate(run.d.dos)} · {run.d.lines.map((l) => l.cpt + (l.units > 1 ? " ×" + l.units : "")).join(", ")}</div>
+        <div className="cr-total"><div><div className="cr-k">Expected allowed</div><div className="cr-big">{fmt(run.final)}</div></div><div className="cr-billed"><div className="cr-k">Billed</div><div>{fmt(run.billed)}</div></div></div>
+      </div>
+      <ol className="tl" aria-label="Provisions in run order">
+        <li className="tl-row tl-start"><span className="tl-node" aria-hidden="true" /><div className="tl-main"><div className="tl-h"><span className="tl-name muted">Starting amount</span><span className="tl-amt">{fmt(run.start)}</span><span className="tl-pad" aria-hidden="true" /></div></div></li>
+        {run.steps.map((x, i) => {
+          const isOpen = openKey === i;
+          return (
+            <li key={i} className={"tl-row" + (x.met ? " on" : " skip") + (x.r.isNew ? " new" : "") + (isOpen ? " open" : "")}>
+              <span className="tl-node" aria-hidden="true">{x.r.priority === "99" ? "" : x.r.priority}</span>
+              <div className="tl-main">
+                <button type="button" className="tl-h" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? -1 : i)}>
+                  <span className="tl-name"><span className="ellip">{x.r.title}</span>{x.r.isNew && <span className="ch-tag">This {noun}</span>}</span>
+                  <span className="tl-amt">{x.met ? fmt(x.after) : ""}</span>
+                  <ChevronDown size={16} className={"ch-car" + (isOpen ? " up" : "")} />
+                </button>
+                <div className="tl-sub">{x.met ? <><span className="tl-st ok">Triggered</span><span className="muted">{delta(x)}</span></> : <><span className="tl-st">Skipped</span><span className="muted">Conditions not met</span></>}</div>
+                {isOpen && (
+                  <div className="tl-d">
+                    <div className="dr-conds">{x.checks.length ? x.checks.map((k, j) => (
+                      <div key={j} className="dr-cond"><span className={"dr-pill " + (k.ok ? "ok" : "no")}>{k.ok ? <CheckCircle2 size={13} /> : <X size={13} />}<span>{k.x.field}</span><span className="dr-op">{k.x.op}</span><span className="ellip ch-v">{k.x.value || "…"}</span></span><span className="muted small">Actual: {k.actual}</span></div>
+                    )) : <span className="muted small">No conditions.</span>}</div>
+                    {x.met && x.how && <div className="tl-how">{x.how}</div>}
+                  </div>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+function ClaimPicker({ options, value, onChange }) {
+  const [open, setOpen] = useState(false), [q, setQ] = useState("");
+  const ref = usePop(open, () => setOpen(false));
+  const list = options.filter((o) => !q || `${o.id} ${o.patient}`.toLowerCase().includes(q.toLowerCase()));
+  const tog = (id) => onChange(value.includes(id) ? value.filter((x) => x !== id) : [...value, id]);
+  return (
+    <div className="dsf wide cp" ref={ref}>
+      <label className="dsf-l">Select Claim IDs</label>
+      <div className={"dsf-box cp-box" + (open ? " on" : "")} onClick={() => setOpen(true)}>
+        <span className="cp-chips">{value.map((id) => <span key={id} className="cp-chip">{id}<button type="button" aria-label={"Remove " + id} onClick={(e) => { e.stopPropagation(); tog(id); }}><X size={12} /></button></span>)}
+          <input value={q} placeholder={value.length ? "" : "Search Claim ID"} aria-label="Search Claim ID" onChange={(e) => { setQ(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} /></span>
+        <ChevronDown size={16} className="dsf-ic" />
+      </div>
+      {open && (
+        <div className="cp-menu" role="listbox" aria-multiselectable="true">
+          {list.map((o) => <label key={o.id} className={"cp-opt" + (value.includes(o.id) ? " on" : "")}><input type="checkbox" checked={value.includes(o.id)} onChange={() => tog(o.id)} /><span><span className="b">{o.id}</span><span className="muted small">{o.patient} · {ctDate(o.dos)}</span></span></label>)}
+          {!list.length && <div className="muted small pad">No claims match.</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+function DryRunPanel({ rule, contract, isProv, noun }) {
+  const opts = useMemo(() => testClaimsFor(contract), [contract && contract.id]);
+  const [scope, setScope] = useState("one");
+  const [sel, setSel] = useState(() => opts.slice(0, 1).map((o) => o.id).concat(opts[2] ? [opts[2].id] : []));
+  const [res, setRes] = useState(null), [busy, setBusy] = useState(false), [ranSig, setRanSig] = useState("");
+  const sig = JSON.stringify([rule.conds, rule.calc, rule.match, scope, sel]);
+  useEffect(() => { setSel(opts.slice(0, 1).map((o) => o.id).concat(opts[2] ? [opts[2].id] : [])); setRes(null); }, [contract && contract.id]); // eslint-disable-line
+  if (!isProv) return <p className="muted">Dry runs for billing rules are not part of this demo.</p>;
+  if (!contract) return <p className="muted">Choose a contract in Scope to run this provision on claims.</p>;
+  const run = () => { setBusy(true); setTimeout(() => { const ds = sel.map((id) => opts.find((o) => o.id === id)).filter(Boolean); setRes(scope === "all" ? { all: true, runs: ds.map((d) => dryRunAll(rule, contract, d)) } : ds.map((d) => dryRunOne(rule, contract, d))); setRanSig(sig); setBusy(false); }, 700); };
+  return (
+    <div className="dr">
+      <div className="bd-tl dr-scope" role="tablist" aria-label="Dry run scope">{[["one", `This ${noun}`], ["all", "All provisions"]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={scope === k} className={"bd-t" + (scope === k ? " on" : "")} onClick={() => setScope(k)}>{l}</button>)}</div>
+      <p className="dr-p">{scope === "one" ? `Test this ${noun} on its own. You'll see which conditions matched, what it did, and how the expected allowed changed on each claim.` : "Test every active rule of this rule type against the entity, in the order the rule engine would run them."}</p>
+      <ClaimPicker options={opts} value={sel} onChange={setSel} />
+      <DsBtn kind="primary" className="dr-run" disabled={!sel.length || busy} prefix={busy ? <Loader2 size={14} className="spin" /> : <Play size={14} />} onClick={run}>{busy ? "Running" : res ? "Run dry run again" : "Run dry run"}</DsBtn>
+      {res && ranSig !== sig && <div className="dr-stale"><Info size={14} />The {noun} or the selection changed since this run.</div>}
+      {res && res.all && <ChainResults key={ranSig} runs={res.runs} noun={noun} />}
+      {res && !res.all && (
+        <div className="dr-res">
+          <div className="dr-sum"><span className="b">{res.filter((x) => x.met).length} of {res.length} claims matched</span></div>
+          {res.map((x) => (
+            <section key={x.d.id} className="dr-card">
+              <div className="dr-ch"><span className="b">{x.d.id}</span><span className="muted small">{x.d.patient} · {ctDate(x.d.dos)} · {x.d.plan}</span><span className="grow" /><span className={"dr-st " + (x.met ? "ok" : "no")}>{x.met ? <CheckCircle2 size={14} /> : <X size={14} />}{x.met ? "Satisfied" : "Not satisfied"}</span></div>
+              <div className="dr-k">Conditions: {rule.match}</div>
+              <div className="dr-conds">{x.checks.length ? x.checks.map((k, i) => (
+                <div key={i} className="dr-cond"><span className={"dr-pill " + (k.ok ? "ok" : "no")}>{k.ok ? <CheckCircle2 size={13} /> : <X size={13} />}<span>{k.x.field}</span><span className="dr-op">{k.x.op}</span><span>{k.x.value || "…"}</span></span><span className="muted small">Actual: {k.actual}</span></div>
+              )) : <span className="muted small">No conditions, so it applies to every claim on this contract.</span>}</div>
+              <div className="dr-k">Changes</div>
+              {x.met && rule.calc.kind !== "appeal" ? (
+                <div className="dr-chg">
+                  <div className="dr-amt"><span className="muted">Billed</span><span>{fmt(x.billed)}</span><ArrowRight size={14} /><span className="muted">Expected allowed</span><span className="b">{fmt(x.after)}</span></div>
+                  {x.after !== x.before && <div className="muted small">Before this {noun}: {fmt(x.before)}</div>}
+                  <div className="muted small">{x.how}</div>
+                </div>
+              ) : <div className="dr-none">{x.met ? x.how : `This ${noun} did not change this claim.`}</div>}
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------- Provision dry run on an EOB (Dec 18 spec: "Dry run setup on EOB (instead of CMS 1500), and show side by side
+   w/ excel output. Can choose a sample EOB. Can choose existing claim." and "Show Excel output").
+   In the meeting: test a provision, pull in a remittance, show the EOB (charges, payments, adjustments) on the left and an
+   Excel-style calculation sheet on the right. Sample EOBs follow the six Notion scenarios; their paid amounts are illustrative. ---------- */
+const EOB_CHARGE = { "97110": 85, "97112": 90, "97140": 80, "97530": 95, "97010": 25, "97161": 210, "97750": 400, "97545": 300, "97546": 120 };
+const SAMPLE_EOB_SPEC = {
+  granite: { n: 1, lines: [["97110", 2], ["97112", 1], ["97140", 1]], per: 40, paid: 100, note: "Scenario 1 test claim at $40 a unit" },
+  bayview: { n: 2, lines: [["97110", 2], ["97112", 1], ["97140", 1], ["97010", 1]], paid: 120, note: "Scenario 2 claim" },
+  pioneer: { n: 3, lines: [["97110", 2], ["97530", 2], ["97140", 1], ["97010", 1]], paid: 248.4, note: "Scenario 3 claim" },
+  lakeshore: { n: 4, lines: [["97110", 2], ["97530", 1], ["97140", 1], ["97750", 1], ["97545", 1], ["97546", 2]], paid: 815, note: "Scenario 4 claim with FCE and work hardening" },
+  meridian: { n: 5, lines: [["97110", 2], ["97530", 2], ["97140", 1], ["97010", 1]], paid: 283.7, note: "Scenario 5 claim" },
+  pioneerPta: { n: 7, cid: "pioneer", cq: true, lines: [["97110", 2], ["97140", 1]], paid: 120, note: "PTA visit with modifier CQ" },
+  coastal: { n: 6, lines: [["97110", 2], ["97530", 2], ["97140", 1], ["97010", 1], ["97112", 1]], paid: 232.62, note: "Scenario 6 claim" },
+};
+function allocate(total, weights) {
+  const sum = weights.reduce((a, b) => a + b, 0) || 1; const out = weights.map((w) => Math.floor((total * w / sum) * 100) / 100);
+  let rest = r2(total - out.reduce((a, b) => a + b, 0)); for (let i = 0; rest > 0.0001 && i < out.length; i++) { out[i] = r2(out[i] + 0.01); rest = r2(rest - 0.01); }
+  return out;
+}
+function eobFromSpec(c, spec, id) {
+  const p = (c.plans || [])[0] || {};
+  const lines = spec.lines.map(([cpt, units]) => ({ cpt, units, billed: r2((spec.per || EOB_CHARGE[cpt] || 60) * units) }));
+  const paid = allocate(spec.paid, lines.map((l) => (l.cpt === "97010" ? 0 : l.billed)));
+  lines.forEach((l, i) => { l.paid = paid[i]; l.allowed = paid[i]; l.adj = [{ code: "CO-45", label: "Charge exceeds fee schedule", amt: r2(l.billed - paid[i]) }]; l.pr = 0; });
+  return { id, kind: "sample", title: `Sample ${spec.n}`, note: spec.note, payer: c.masterPayer, plan: p.plan, group: p.payerGroup, patient: "Sample patient", member: "SMP" + (100000 + spec.n * 7311), dos: "2026-11-12", remitDate: "2026-12-02", check: "EFT " + (88120000 + spec.n * 417), claimNo: "26" + (3300000 + spec.n * 1931), lines, cq: !!spec.cq };
+}
+function eobFromClaim(c, d) {
+  return { id: d.id, kind: "claim", title: d.id, note: `Existing claim, remittance ${d.remitId}`, payer: c.masterPayer, plan: d.plan, group: d.group, patient: d.name || d.patient, member: d.pid, dos: d.dos, remitDate: d.remitDate, check: d.remitId, claimNo: d.id.replace("CLM-", ""), cq: d.cq,
+    lines: d.lines.map((l) => ({ cpt: l.cpt, units: l.units, billed: l.billed, paid: l.paid, allowed: l.paid, pr: 0, adj: [{ code: "CO-45", label: "Charge exceeds fee schedule", amt: r2(l.billed - l.paid) }] })) };
+}
+function eobOptionsFor(c, source) {
+  if (!c) return [];
+  if (source === "claim") return CLAIMS.filter((d) => d.contractId === c.id).slice(0, 25).map((d) => eobFromClaim(c, d));
+  const mine = (k, sp) => k === c.id || sp.cid === c.id;
+  const own = Object.entries(SAMPLE_EOB_SPEC).filter(([k, sp]) => mine(k, sp));
+  if (own.length) return own.map(([k, sp]) => ({ ...eobFromSpec(c, sp, "eob-" + c.id + "-" + k), own: true }));
+  return Object.entries(SAMPLE_EOB_SPEC).map(([k, sp]) => repriceEob({ ...eobFromSpec(c, sp, "eob-" + c.id + "-" + k), own: false }, c));
+}
+/* A sample built for another contract is paid at this contract's current provisions, so the dry run shows only what the provision being tested changes */
+function repriceEob(eob, c) {
+  const rules = allProvTerms([c]).map(({ t, i }) => termAsRule(t, c, i)).sort((a, b) => Number(a.priority) - Number(b.priority));
+  const res = chainForSheet(rules, c, { ...eob, lines: eob.lines.map((l) => ({ ...l, paid: 0 })) });
+  const paid = res.finalLines.some((x) => x == null) ? allocate(res.final, eob.lines.map((l) => l.billed)) : res.finalLines;
+  return { ...eob, repriced: true, lines: eob.lines.map((l, i) => { const p = r2(Math.max(0, paid[i] || 0)); return { ...l, paid: p, allowed: p, adj: [{ code: "CO-45", label: "Charge exceeds fee schedule", amt: r2(Math.max(0, l.billed - p)) }] }; }) };
+}
+/* the same chain as the "All provisions" test, keeping the amount of every line after every step for the sheet */
+function chainForSheet(rules, c, eob) {
+  const d = { plan: eob.plan, group: eob.group, cq: eob.cq, dos: eob.dos, lines: eob.lines };
+  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan);
+  const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
+  let st = { units, visit: flatRow ? flatRow.flat : null, extra: 0 };
+  const lineAmts = (s) => d.lines.map((_, li) => (s.visit != null ? null : r2(s.units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0))));
+  const total = (s) => r2((s.visit != null ? s.visit : s.units.reduce((a, u) => a + u.rate, 0)) + s.extra);
+  const start = { lines: lineAmts(st), total: total(st), visit: st.visit };
+  const steps = rules.map((r) => {
+    const conds = r.conds.filter((x) => x.field && x.op);
+    const checks = conds.map((x) => ({ x, ok: condMet(x, d), actual: condActual(x.field, d) }));
+    const met = !checks.length || (r.match === "ALL" ? checks.every((k) => k.ok) : checks.some((k) => k.ok));
+    const inDates = (!r.start || d.dos >= r.start) && (!r.end || d.dos <= r.end);
+    if (met && !inDates) return { r, met: false, checks, why: `Not in effect on ${ctDate(d.dos)} (effective ${r.start ? ctDate(r.start) : "contract start"} to ${r.end ? ctDate(r.end) : "contract end"})` };
+    if (!met) return { r, met, checks };
+    const out = applyStep(st, r, d); st = out.s;
+    return { r, met, checks, how: out.how, lines: lineAmts(st), total: total(st), extra: st.extra, visit: st.visit };
+  });
+  const last = [...steps].reverse().find((x) => x.met) || start;
+  const paid = r2(d.lines.reduce((a, l) => a + l.paid, 0)), billed = r2(d.lines.reduce((a, l) => a + l.billed, 0));
+  return { d, steps, start, final: last.total, finalLines: last.lines || start.lines, paid, billed, variance: r2(last.total - paid) };
+}
+function orderedRules(rule, c, scope) {
+  const mine = { ...rule, title: rule.title || "Untitled provision", priority: rule.priority === "" ? "99" : rule.priority, isNew: true };
+  if (scope !== "all") return [mine];
+  const existing = allProvTerms([c]).filter(({ t }) => t.id !== rule.editTid).map(({ t, i }) => termAsRule(t, c, i));
+  return [...existing, mine].map((r, i) => ({ r, i })).sort((a, b) => Number(a.r.priority) - Number(b.r.priority) || (a.r.isNew ? 1 : 0) - (b.r.isNew ? 1 : 0) || a.i - b.i).map((x) => x.r);
+}
+const COLS_AZ = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+/* Calculation sheet columns. Only provisions that ran and change the amount get a column; the last one is the expected
+   allowed, so there is no separate repeat of it. Skipped provisions are named in the formula bar of Expected allowed. */
+function sheetModel(res) {
+  const ran = res.steps.filter((s) => s.met && s.r.calc.kind !== "appeal");
+  const skipped = res.steps.filter((s) => !s.met && s.r.calc.kind !== "appeal");
+  const cols = [
+    { label: "CPT", line: (l) => l.cpt, tot: "Total", how: "Procedure code from the EOB." },
+    { label: "Units", num: true, line: (l) => l.units, tot: res.d.lines.reduce((a, l) => a + l.units, 0), how: "Units billed, from the EOB." },
+    { label: "Billed", money: true, line: (l) => l.billed, tot: res.billed, how: "Charges billed, from the EOB." },
+    { label: "Starting amount", money: true, line: (l, li) => res.start.lines[li], tot: res.start.total, how: res.start.visit != null ? `Contract visit rate, $${res.start.visit.toFixed(2)}, priced once for the visit.` : "Contract rate times units, before any provision." },
+  ];
+  ran.forEach((s, k) => {
+    const last = k === ran.length - 1;
+    cols.push({ label: last ? "Expected allowed" : "After " + s.r.title, step: s, isNew: s.r.isNew, money: true, line: (l, li) => (last ? res.finalLines[li] : s.lines[li]), tot: last ? res.final : s.total, how: `${last ? "After " + s.r.title + ". " : ""}${s.how}` + (last && skipped.length ? ` Skipped: ${skipped.map((x) => x.r.title + (x.why ? " (" + x.why.toLowerCase() + ")" : "")).join(", ")}.` : "") });
+  });
+  if (!ran.length) cols.push({ label: "Expected allowed", money: true, line: (l, li) => res.finalLines[li], tot: res.final, how: "No provision changed the amount." + (skipped.length ? ` Skipped: ${skipped.map((x) => x.r.title).join(", ")}.` : "") });
+  cols.push({ label: "Paid (EOB)", money: true, line: (l) => l.paid, tot: res.paid, how: "What the payer paid, from the EOB." });
+  cols.push({ label: "Variance", money: true, variance: true, line: (l, li) => (res.finalLines[li] != null ? r2(res.finalLines[li] - l.paid) : ""), tot: res.variance, how: "Expected allowed minus paid. Positive means underpaid." });
+  return { cols, ran };
+}
+function sheetRows(res) {
+  const { cols } = sheetModel(res);
+  return { head: cols.map((c) => c.label), rows: res.d.lines.map((l, li) => cols.map((c) => c.line(l, li))), tot: cols.map((c) => c.tot) };
+}
+function downloadDryRunXlsx(res, eob, rule, c) {
+  const { head, rows, tot } = sheetRows(res);
+  const wb = XLSX.utils.book_new();
+  const calc = XLSX.utils.aoa_to_sheet([[`Dry run: ${rule.title || "Untitled provision"}`], [`${c.masterPayer}, ${c.number}. EOB ${eob.kind === "sample" ? "sample, " + eob.title.toLowerCase() : eob.title}. Claim ${eob.claimNo}, service date ${eob.dos}.`], [], head, ...rows.map((r) => r.map((v) => (v == null ? "visit level" : v))), tot, [], ["Result", res.variance > 0.005 ? "Underpaid" : res.variance < -0.005 ? "Overpaid" : "Paid as expected", "Variance", res.variance]]);
+  XLSX.utils.book_append_sheet(wb, calc, "Calculation");
+  const eobSheet = XLSX.utils.aoa_to_sheet([["Payer", eob.payer], ["Plan", eob.plan], ["Patient", eob.patient], ["Claim", eob.claimNo], ["Service date", eob.dos], ["Remittance date", eob.remitDate], ["Check / EFT", eob.check], [], ["CPT", "Units", "Billed", "Allowed", "Paid", "Adjustment", "Adjustment amount", "Patient responsibility"], ...eob.lines.map((l) => [l.cpt, l.units, l.billed, l.allowed, l.paid, l.adj.map((a) => a.code).join(", "), l.adj.reduce((a, x) => a + x.amt, 0), l.pr])]);
+  XLSX.utils.book_append_sheet(wb, eobSheet, "EOB");
+  XLSX.writeFile(wb, `dry_run_${slug(c.masterPayer)}_${eob.claimNo}.xlsx`);
+}
+function EobDoc({ eob }) {
+  const t = (k) => r2(eob.lines.reduce((a, l) => a + (k === "adj" ? l.adj.reduce((b, x) => b + x.amt, 0) : l[k]), 0));
+  return (
+    <div className="eob">
+      <div className="eob-h"><div><div className="eob-payer">{eob.payer}</div><div className="muted small">Claims Processing, PO Box 4410</div></div><div className="eob-t">Explanation of Benefits<br /><span className="muted small">Remittance advice</span></div></div>
+      <div className="eob-meta">
+        <div><span>Provider</span>Ridgeline Physical Therapy Group</div><div><span>Check / EFT</span>{eob.check}</div>
+        <div><span>Patient</span>{eob.patient}</div><div><span>Member ID</span>{eob.member}</div>
+        <div><span>Claim number</span>{eob.claimNo}</div><div><span>Plan</span>{eob.plan}</div>
+        <div><span>Service date</span>{ctDate(eob.dos)}</div><div><span>Paid on</span>{ctDate(eob.remitDate)}</div>
+      </div>
+      <table className="eob-t2">
+        <thead><tr><th>CPT</th><th className="r">Units</th><th className="r">Charges</th><th className="r">Allowed</th><th className="r">Adjustment</th><th className="r">Patient resp.</th><th className="r">Paid</th></tr></thead>
+        <tbody>{eob.lines.map((l, i) => <tr key={i}><td>{l.cpt}</td><td className="r">{l.units}</td><td className="r">{fmt(l.billed)}</td><td className="r">{fmt(l.allowed)}</td><td className="r"><span className="eob-code">{l.adj.map((a) => a.code).join(", ")}</span> {fmt(l.adj.reduce((a, x) => a + x.amt, 0))}</td><td className="r">{fmt(l.pr)}</td><td className="r">{fmt(l.paid)}</td></tr>)}</tbody>
+        <tfoot><tr><td>Total</td><td /><td className="r">{fmt(t("billed"))}</td><td className="r">{fmt(t("allowed"))}</td><td className="r">{fmt(t("adj"))}</td><td className="r">{fmt(t("pr"))}</td><td className="r">{fmt(t("paid"))}</td></tr></tfoot>
+      </table>
+      <div className="eob-legend"><b>CO-45</b> Charge exceeds fee schedule or maximum allowable. Contractual obligation, not billable to the patient.</div>
+    </div>
+  );
+}
+function CalcSheet({ res }) {
+  const { cols } = sheetModel(res);
+  const [selCol, setSelCol] = useState(cols.findIndex((c) => c.label === "Expected allowed"));
+  const sel = cols[Math.min(selCol, cols.length - 1)] || cols[0];
+  const cell = (c, v) => (v === "" ? "" : v == null ? <span className="muted">visit</span> : c.money ? (c.variance ? <span className={v > 0.005 ? "neg" : v < -0.005 ? "pos" : ""}>{fmt(v)}</span> : fmt(v)) : v);
+  return (
+    <div className="xl">
+      <div className="xl-fx"><span className="xl-ref">{COLS_AZ[selCol]}1</span><span className="xl-fxi">fx</span><span className="xl-fxt" title={sel.how}>{sel.how}</span></div>
+      <div className="xl-wrap">
+        <table className="xl-t">
+          <thead><tr><th className="xl-c0" />{cols.map((_, i) => <th key={i} className={"xl-col" + (i === selCol ? " on" : "")} onClick={() => setSelCol(i)}>{COLS_AZ[i]}</th>)}</tr></thead>
+          <tbody>
+            <tr><td className="xl-c0">1</td>{cols.map((c, i) => <td key={i} className={"xl-h" + (i === selCol ? " on" : "") + (c.isNew ? " new" : "")} onClick={() => setSelCol(i)} title={c.step ? c.step.r.title : c.label}>{c.label}</td>)}</tr>
+            {res.d.lines.map((l, ri) => <tr key={ri}><td className="xl-c0">{ri + 2}</td>{cols.map((c, i) => <td key={i} className={(i >= 1 ? "r" : "") + (i === selCol ? " on" : "")} onClick={() => setSelCol(i)}>{cell(c, c.line(l, ri))}</td>)}</tr>)}
+            <tr className="xl-tot"><td className="xl-c0">{res.d.lines.length + 2}</td>{cols.map((c, i) => <td key={i} className={(i >= 1 ? "r" : "") + (i === selCol ? " on" : "")} onClick={() => setSelCol(i)}>{cell(c, c.tot)}</td>)}</tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+function DryRunView({ rule, contract, noun, scope, setScope, eob, onClose, toast }) {
+  const rules = orderedRules(rule, contract, scope);
+  const res = chainForSheet(rules, contract, eob);
+  const [leftW, setLeftW] = useState(null);
+  const all9 = allProvTerms(DEFAULT_CONTRACTS).length;
+  const applies = scope === "all" ? rules.length - 1 : 0;
+  const verdict = res.variance > 0.005 ? `Underpayment flagged: ${fmt(res.variance)}` : res.variance < -0.005 ? `Overpaid by ${fmt(-res.variance)}` : "Paid as expected";
+  const matched = res.steps.find((s) => s.r.isNew);
+  return (
+    <div className="drv" role="dialog" aria-label="Dry run">
+      <div className="drv-top">
+        <h4 className="drv-t">Dry run: {rule.title || `Untitled ${noun}`}</h4>
+        <div className="bd-tl dr-scope" role="tablist" aria-label="Dry run scope">{[["one", `This ${noun}`], ["all", "All provisions"]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={scope === k} className={"bd-t" + (scope === k ? " on" : "")} onClick={() => setScope(k)}>{l}</button>)}</div>
+        <span className="grow" />
+        <DsBtn kind="secondary" prefix={<Download size={15} />} onClick={() => { downloadDryRunXlsx(res, eob, rule, contract); toast("Downloaded the Excel output"); }}>Download Excel</DsBtn>
+        <button className="icon" aria-label="Close the dry run" onClick={onClose}><X size={18} /></button>
+      </div>
+      <div className={"drv-sum " + (res.variance > 0.005 ? "bad" : "ok")}>
+        <b>Test complete:</b> {rule.title || `Untitled ${noun}`} {matched && matched.met ? "matched" : "did not match"} {eob.kind === "sample" ? "the sample EOB" : "claim " + eob.claimNo} for {contract.masterPayer}. Expected allowed {fmt(res.final)}, paid {fmt(res.paid)}. <b>{verdict}.</b>
+        {scope === "all" && <span className="muted"> {all9} provisions checked, {applies + 1} apply to this contract and ran in priority order.</span>}
+      </div>
+      <div className="drv-body" style={leftW ? { gridTemplateColumns: `${leftW}px minmax(0,1fr)` } : undefined}>
+        <section className="drv-l" aria-label="EOB">
+          <div className="drv-ph"><FileText size={16} /><span className="b">{eob.title}</span><span className="muted small">{eob.note}</span></div>
+          <div className="drv-pdf"><EobDoc eob={eob} /></div>
+          <PbResizer label="Resize the EOB" value={leftW || 520} min={360} max={900} onChange={(v) => setLeftW(v)} />
+        </section>
+        <section className="drv-r" aria-label="Calculation sheet">
+          <div className="drv-ph"><FileSpreadsheet size={16} /><span className="b">Calculation</span><span className="muted small">dry_run_{slug(contract.masterPayer)}_{eob.claimNo}.xlsx</span></div>
+          <CalcSheet res={res} />
+          <div className="drv-notes">{res.steps.map((s, i) => <div key={i} className={"drv-n" + (s.met ? "" : " skip") + (s.r.isNew ? " new" : "")}><span className="drv-nk">{s.r.isNew ? `This ${noun}` : `Priority ${s.r.priority}`}</span><span className="b">{s.r.title}</span><span className="muted small">{s.met ? s.how : "Skipped, conditions not met"}</span></div>)}</div>
+        </section>
+      </div>
+    </div>
+  );
+}
+function DryRunLauncher({ rule, contract, isProv, noun, onOpen, last, init }) {
+  const opts = useMemo(() => eobOptionsFor(contract, "sample"), [contract && contract.id]);
+  const [pick, setPick] = useState(init && init.eob ? init.eob.id : "");
+  useEffect(() => { if (!opts.some((o) => o.id === pick)) setPick(opts[0] ? opts[0].id : ""); }, [opts]); // eslint-disable-line
+  const [scope, setScope] = useState(init ? init.scope : "one");
+  if (!isProv) return <p className="muted">Dry runs for billing rules are not part of this demo.</p>;
+  if (!contract) return <p className="muted">Choose a contract in Scope to dry run this provision.</p>;
+  const eob = opts.find((o) => o.id === pick);
+  return (
+    <div className="dr">
+      <div className="bd-tl dr-scope" role="tablist" aria-label="Dry run scope">{[["one", `This ${noun}`], ["all", "All provisions"]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={scope === k} className={"bd-t" + (scope === k ? " on" : "")} onClick={() => { setScope(k); if (init && eob) onOpen({ scope: k, eob }); }}>{l}</button>)}</div>
+      <p className="dr-p">{scope === "one" ? `Test this ${noun} on its own against a sample EOB. You'll see the EOB next to the calculation sheet.` : "Test every active rule of this rule type against the entity, in the order the rule engine would run them."}</p>
+      <fieldset className="dr-rad"><legend className="dsf-l">Sample EOB</legend>
+        {opts.length > 0 && !opts[0].own && <p className="muted small dr-rp">No sample was built for {contract.masterPayer}, so these are paid at its current provisions.</p>}
+        {opts.map((o) => (
+          <label key={o.id} className={"dr-ro" + (pick === o.id ? " on" : "")}>
+            <input type="radio" name={"eob-" + contract.id} checked={pick === o.id} onChange={() => { setPick(o.id); if (init) onOpen({ scope, eob: o }); }} />
+            <span className="dr-rt"><span className="b">{o.title}{o.own && <span className="dr-own"> · {contract.masterPayer}</span>}</span><span className="muted small">{o.lines.map((l) => l.cpt + (l.units > 1 ? " ×" + l.units : "") + (o.cq ? " CQ" : "")).join(", ")}</span></span>
+          </label>
+        ))}
+      </fieldset>
+      {!init && <DsBtn kind="primary" className="dr-run" disabled={!eob} prefix={<Play size={14} />} onClick={() => onOpen({ scope, eob })}>Run dry run</DsBtn>}
+      {last && !init && (
+        <div className={"drv-sum " + (last.variance > 0.005 ? "bad" : "ok")}>
+          <h4 className="drv-lt">Test complete</h4>
+          <span>{last.text}</span>
+          {!init && <button className="link" onClick={() => onOpen(last.args)}>Open the dry run</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Step control from bulk.jsx (Claims file Page Navigation): "1 of 2: Provisions" with a menu of steps and their status */
+function StepJump({ steps, current, onPick }) {
+  const [open, setOpen] = useState(false);
+  const ref = usePop(open, () => setOpen(false));
+  const i = Math.max(0, steps.findIndex((x) => x.k === current));
+  return (
+    <span className="popwrap" ref={ref}>
+      <DsBtn kind="neutral" className="sj" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} suffix={<span className="sj-caret" aria-hidden="true" />}>{i + 1} of {steps.length}: {steps[i].l}</DsBtn>
+      {open && (
+        <div className="menu sj-menu" role="menu" aria-label="Steps">
+          {steps.map((x, k) => (
+            <button key={x.k} type="button" role="menuitem" disabled={x.off} aria-current={x.k === current ? "step" : undefined} className={"sj-i" + (x.k === current ? " on" : "")} onClick={() => { setOpen(false); onPick(x.k); }}>
+              <span className={"sj-n" + (x.k === current ? " on" : "")} aria-hidden="true">{k + 1}</span>
+              <span className="sj-tx"><span>{x.l}</span><span className="sj-st">{x.st}</span></span>
+            </button>
+          ))}
+        </div>
+      )}
+    </span>
+  );
+}
+function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitDry }) {
+  const isProv = type === "provisions";
+  const noun = isProv ? "provision" : "rule";
+  const [rules, setRules] = useState(() => [seed && seed.rule ? seed.rule : newRule(type, 0)]);
+  const [active, setActive] = useState(rules[0].id);
+  const [navOff, setNavOff] = useState(false), [navW, setNavW] = useState(300);
+  const seedDry = useMemo(() => (seed && seed.dry && seed.rule ? (() => { const sc = contracts.find((x) => x.id === seed.rule.scope); const eob = sc && eobOptionsFor(sc, "sample")[0]; return eob ? { scope: "all", eob, id: seed.rule.id } : null; })() : null), []); // eslint-disable-line
+  const [panel, setPanel] = useState(seedDry ? "test" : "preview"), [panW, setPanW] = useState(null), [lastTab, setLastTab] = useState("preview");
+  const [grpOpen, setGrpOpen] = useState(true);
+  const [secOpen, setSecOpen] = useState({ general: true, desc: true, cond: true, calc: true, dates: true });
+  const [touched, setTouched] = useState({});
+  const [step, setStep] = useState("build");
+  const [drv, setDrv] = useState(seedDry), [lastRun, setLastRun] = useState({});
+  const [phase, setPhase] = useState(null);
+  /* collapse / expand0 / expand1: the editor folds to the left when a dry run starts */
+  const bodyRef = useRef(null);
+  const cur = rules.find((r) => r.id === active) || rules[0];
+  const up = (patch) => setRules((rs) => rs.map((r) => (r.id === cur.id ? { ...r, ...patch } : r)));
+  const upCond = (i, patch) => up({ conds: cur.conds.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+  const chosen = rules;
+  const ready = chosen.filter((r) => !ruleErrors(r).length);
+  const allOn = rules.every((r) => r.on);
+  const typeLabel = isProv ? "Contract provisions" : type;
+  const scrollTo = (id) => setTimeout(() => { const el = document.getElementById("ed-" + id); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); }, 60);
+  const add = () => { const r = newRule(type, rules.length, true); setRules((rs) => [...rs, r]); setActive(r.id); scrollTo(r.id); };
+  const remove = (id) => { const rest = rules.filter((r) => r.id !== id); if (!rest.length) return; setRules(rest); if (active === id) setActive(rest[0].id); };
+  const dup = (r) => { const d = { ...r, id: "nr" + Date.now(), title: r.title ? r.title + " (copy)" : "" }; setRules((rs) => [...rs, d]); setActive(d.id); setTimeout(() => { const el = document.getElementById("ed-" + d.id); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); }, 60); };
+  const S = (k, title, body) => (
+    <div className="pb-sec">
+      <button type="button" className="pb-sh" aria-expanded={secOpen[k]} onClick={() => setSecOpen({ ...secOpen, [k]: !secOpen[k] })}><ChevronRight size={16} className={secOpen[k] ? "rot" : ""} aria-hidden="true" />{title}</button>
+      {secOpen[k] && <div className="pb-in">{body}</div>}
+    </div>
+  );
+  const errs = ruleErrors(cur);
+  const showErr = (f) => touched[cur.id + f];
+  const sent = ruleSentence(cur, contracts);
+  const c = contracts.find((x) => x.id === cur.scope);
+  const calcK = CALC_KINDS.find((x) => x[0] === cur.calc.kind);
+  const fakeTerm = { summary: cur.explain || sent.then, when: sent.when, then: sent.then, category: cur.calc.kind === "appeal" ? "Appeals" : "Rate" };
+  const mx = isProv && c ? mathOf(c, fakeTerm, null) : null;
+  const NAV_MIN = 180, navNow = panel === "test" ? NAV_MIN : navW; /* while testing, the list shrinks to its smallest open width */
+  const panelW = panW || 440; /* one width for Preview, JSON and Test until the user drags it */
+  const json = JSON.stringify({ type: isProv ? "contract_provision" : slug(type), title: cur.title || `Untitled ${noun}`, priority: cur.priority === "" ? null : Number(cur.priority), scope: c ? { contract: c.number, payer: c.masterPayer } : null, effective: { start: cur.start || null, end: cur.end || null }, conditions: { match: cur.match.toLowerCase(), rules: cur.conds.filter((x) => x.field) }, [isProv ? "calculation" : "action"]: isProv ? { kind: cur.calc.kind, value: cur.calc.value === "" ? null : Number(cur.calc.value), unit: calcK ? calcK[2] : null } : { name: cur.calc.kind }, reason: cur.reason, explanation: cur.explain }, null, 2);
+  const testN = c ? CLAIMS.filter((d) => (c.plans || []).some((p) => p.plan === d.plan)).length : 0;
+  const goReview = () => { setTouched(Object.fromEntries(rules.flatMap((r) => ["reason", "explain", "scope"].map((f) => [r.id + f, true])))); const bad = rules.find((r) => ruleErrors(r).length); if (bad) { if (drv) closeDrv(); setActive(bad.id); setTimeout(() => { const el = document.getElementById("ed-" + bad.id); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); }, 480); toast("Complete the highlighted fields first"); return false; } setStep("review"); return true; };
+  const submit = () => onSubmit(chosen.map((r) => ({ ...r, sent: ruleSentence(r, contracts) })));
+  const stepLabel = isProv ? "Provisions" : "Rules";
+  const editorCard = (r) => {
+    const rc = contracts.find((x) => x.id === r.scope), rK = CALC_KINDS.find((x) => x[0] === r.calc.kind);
+    const upR = (patch) => setRules((rs) => rs.map((x) => (x.id === r.id ? { ...x, ...patch } : x)));
+    const upC = (i, patch) => upR({ conds: r.conds.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
+    const showE = (f) => touched[r.id + f];
+    return (
+          <section key={r.id} id={"ed-" + r.id} className={"bd-card pb-card" + (r.id === cur.id ? " act" : "")} aria-label={(r.title || `Untitled ${noun}`) + (r.id === cur.id ? ", selected" : "")} onMouseDown={() => setActive(r.id)} onFocusCapture={() => setActive(r.id)}>
+            <div className="pb-ch">
+              <input className="pb-title" placeholder={`Untitled ${noun}`} aria-label="Name" value={r.title} onChange={(e) => upR({ title: e.target.value })} />
+              <span className="grow" />
+              {!panel && <DsBtn kind="tertiary" prefix={<Eye size={16} />} onClick={() => setPanel(lastTab)}>Show preview</DsBtn>}
+              <button className="icon" aria-label="Duplicate" title="Duplicate" onClick={() => dup(r)}><Copy size={16} /></button>
+            </div>
+            {S("general", "General", (
+              <div className="fxg">
+                <DsField label="Rule ID" value="Assigned when published" disabled />
+                <DsField label="Rule Type" type="select" value={typeLabel} options={[typeLabel]} disabled />
+                <DsField label="Priority" value={r.priority} placeholder="0 runs first" onChange={(v) => upR({ priority: v.replace(/[^\d]/g, "") })} />
+                {isProv
+                  ? <DsField label="Scope (contract)" required type="select" value={r.scope} onChange={(v) => { upR({ scope: v }); setTouched({ ...touched, [r.id + "scope"]: true }); }} options={[["", "Choose a contract"], ...contracts.map((x) => [x.id, `${x.masterPayer}, ${x.number} (v${x.version || 1})`])]} error={showE("scope") && !r.scope ? "Choose the contract this provision belongs to" : ""} />
+                  : <DsField label="Site" type="select" value={r.scope} onChange={(v) => upR({ scope: v })} options={[["", "All sites"], ...FACILITIES.map((f) => [f.name || f, f.name || f])]} />}
+              </div>
+            ))}
+            {S("desc", "Description", (
+              <div className="fxg">
+                <DsField wide label="Reason for rule" required type="area" rows={3} placeholder="Reason for rule" value={r.reason} onChange={(v) => upR({ reason: v })} error={showE("reason") && !r.reason.trim() ? "Reason for rule is required" : ""} />
+                <DsField wide label="Explanation of rule" required type="area" rows={3} placeholder="Explanation of rule" value={r.explain} onChange={(v) => upR({ explain: v })} error={showE("explain") && !r.explain.trim() ? "Explanation of rule is required" : ""} />
+              </div>
+            ))}
+            {S("cond", "Conditions", (
+              <div className="pb-cond">
+                <div className="pb-if"><span>If</span><span className="seg sm" role="group" aria-label="Match">{["ALL", "ANY"].map((m) => <button key={m} type="button" className={r.match === m ? "on" : ""} aria-pressed={r.match === m} onClick={() => upR({ match: m })}>{m}</button>)}</span><span>conditions are satisfied</span></div>
+                {r.conds.map((x, i) => (
+                  <div key={i} className="pb-crow">
+                    <GripVertical size={16} className="muted" aria-hidden="true" />
+                    <DsField label="Condition" type="select" value={x.field} onChange={(v) => upC(i, { field: v })} options={[["", "Choose a field"], ...COND_FIELDS[isProv ? "provisions" : "other"].map((f) => [f, f])]} />
+                    <DsField label="Operator" type="select" value={x.op} disabled={!x.field} onChange={(v) => upC(i, { op: v })} options={[["", "Choose"], ...COND_OPS.map((o) => [o, o])]} />
+                    <DsField label="Value" value={x.value} disabled={!x.op} placeholder={x.field === "CPT code" ? "97110, 97112" : x.field === "Modifier" ? "CQ" : ""} onChange={(v) => upC(i, { value: v })} />
+                    <button className="icon" aria-label={"Delete condition " + (i + 1)} disabled={r.conds.length === 1} onClick={() => upR({ conds: r.conds.filter((_, k) => k !== i) })}><Trash2 size={16} /></button>
+                  </div>
+                ))}
+                <div className="row gap"><DsBtn kind="tertiary" prefix={<Plus size={16} />} onClick={() => upR({ conds: [...r.conds, { field: "", op: "", value: "" }] })}>Condition</DsBtn><DsBtn kind="tertiary" prefix={<Plus size={16} />} onClick={() => toast("Subgroups are not part of this demo")}>Subgroup</DsBtn><DsBtn kind="tertiary" prefix={<Plus size={16} />} onClick={() => toast("Groups are not part of this demo")}>Group</DsBtn></div>
+              </div>
+            ))}
+            {S("calc", isProv ? "Calculation" : "Actions", (
+              <div className="fxg">
+                <DsField label={isProv ? "Calculation" : "Action"} type="select" value={r.calc.kind} onChange={(v) => upR({ calc: { ...r.calc, kind: v } })} options={isProv ? CALC_KINDS.map((k) => [k[0], k[1]]) : RULE_ACTIONS.map((a) => [a, a])} />
+                {isProv ? <DsField label={"Value (" + (rK ? rK[2] : "") + ")"} value={r.calc.value} placeholder={rK && rK[2].startsWith("$") ? "110.00" : "50"} onChange={(v) => upR({ calc: { ...r.calc, value: v.replace(/[^\d.]/g, "") } })} />
+                  : <DsField label="Replace with" value={r.calc.value} onChange={(v) => upR({ calc: { ...r.calc, value: v } })} />}
+              </div>
+            ))}
+            {S("dates", "Effective dates", (
+              <div className="fxg">
+                <DsField label="Start" type="date" value={r.start} onChange={(v) => upR({ start: v })} helper={rc && !r.start ? `Defaults to the contract start, ${ctDate(rc.effectiveStart)}` : ""} />
+                <DsField label="End" type="date" value={r.end} onChange={(v) => upR({ end: v })} helper={rc && !r.end ? `Defaults to the contract end, ${ctDate(rc.effectiveEnd)}` : ""} />
+              </div>
+            ))}
+          </section>
+    );
+  };
+  const runSummary = (r, args) => { const res = chainForSheet(orderedRules(r, c, args.scope), c, args.eob); const m = res.steps.find((s2) => s2.r.isNew); return { res, variance: res.variance, args, text: `${m && m.met ? "Matched" : "Did not match"} ${args.eob.title}. ${res.variance > 0.005 ? "Underpaid by " + fmt(res.variance) + "." : res.variance < -0.005 ? "Overpaid by " + fmt(-res.variance) + "." : "Paid as expected."}` }; };
+  const drvRule = drv ? rules.find((x) => x.id === drv.id) || cur : null;
+  const drvSum = drv && c ? runSummary(drvRule, drv) : null;
+  const pxCols = (collapsed) => { const W = bodyRef.current ? bodyRef.current.clientWidth : 1200; const nW = navOff ? 44 : 180, pW = panelW || 420; return collapsed ? `0px 0px ${W}px` : `${nW}px ${Math.max(0, W - nW - pW)}px ${pW}px`; };
+  const openDrv = (args) => { if (drv) { setDrv(args); return; } setPhase("collapse0"); requestAnimationFrame(() => requestAnimationFrame(() => setPhase("collapse"))); setTimeout(() => { setDrv(args); setPhase(null); }, 440); };
+  const closeDrv = () => { if (seedDry && onExitDry) { onExitDry(); return; } if (drv && drvSum) setLastRun({ ...lastRun, [drvRule.id]: { variance: drvSum.variance, args: drvSum.args, text: drvSum.text } }); setDrv(null); setPhase("expand0"); requestAnimationFrame(() => requestAnimationFrame(() => setPhase("expand1"))); setTimeout(() => setPhase(null), 420); };
+  const cols = phase === "collapse" || phase === "expand0" ? pxCols(true) : phase === "expand1" || phase === "collapse0" ? pxCols(false) : drv ? "minmax(0,1fr)" : [navOff ? "44px" : navNow + "px", "minmax(0,1fr)", panel ? panelW + "px" : null].filter(Boolean).join(" ");
+  return (
+    <div className="bd pb">
+      <div className="bd-top pn">
+        <div className="pn-l"><h1 className="bd-title pn-t">{step === "review" ? `Submit ${isProv ? "provisions" : "rules"} for review` : seedDry ? `Dry run ${seed.rule.editOf}` : seed && seed.rule ? `Edit ${seed.rule.editOf}` : `Create New ${isProv ? "Provision" : "Rule"}`}</h1><button className="icon" aria-label="Copy link" title="Copy link" onClick={() => toast("Link copied")}><Link2 size={16} /></button></div>
+        {seedDry && <div className="pn-ctl"><button className="bd-rail-b" aria-label="Close the dry run" title="Close the dry run" onClick={closeDrv}><X size={18} /></button></div>}
+        {!seedDry && <div className="pn-ctl">
+          <StepJump steps={[{ k: "build", l: stepLabel, st: step === "build" ? "In progress" : "Done" }, { k: "review", l: "Submit for review", st: step === "review" ? "In progress" : "Pending" }]} current={step} onPick={(k) => (k === "review" ? goReview() : setStep("build"))} />
+          <span className="pn-div" aria-hidden="true" />
+          {step === "build" ? <DsBtn kind="destructive-tertiary" onClick={onCancel}>Cancel</DsBtn> : <DsBtn kind="tertiary" prefix={<ArrowLeft size={16} />} onClick={() => setStep("build")}>Back</DsBtn>}
+          {step === "build" ? <DsBtn kind="primary" onClick={goReview} suffix={<ArrowRight size={16} />}>Continue</DsBtn>
+            : <DsBtn kind="primary" onClick={submit} suffix={<Send size={15} />}>Submit ({rules.length})</DsBtn>}
+        </div>}
+      </div>
+      <div ref={bodyRef} className={"bd-body pb-body" + (phase ? " anim" : "") + (phase === "collapse" || phase === "expand0" ? " folded" : "")} style={{ gridTemplateColumns: cols }}>
+        {drv ? null : navOff ? (
+          <nav className="bd-rail" aria-label={`New ${noun}s, collapsed`}><button type="button" className="bd-rail-b" aria-label={`Show the list of new ${noun}s`} title="Show the list" onClick={() => setNavOff(false)}><PanelLeftOpen size={18} /></button></nav>
+        ) : (
+          <nav className="bd-nav pb-nav" aria-label={`New ${noun}s`}>
+            <PbResizer label="Resize the list" value={navNow} min={NAV_MIN} max={440} onChange={(v) => setNavW(v == null ? 300 : v)} />
+            <div className="pb-nh"><span className="b">{isProv ? "Provisions" : "Rules"}</span><span className="grow" /><button type="button" className="bd-rail-b" aria-label="Collapse the list" title="Collapse the list" onClick={() => setNavOff(true)}><PanelLeftClose size={18} /></button></div>
+            <p className="muted small pb-sub">{step === "review" ? `Select a ${noun} to see its preview. Go back to change one.` : `Add new ${noun}s, or select ${noun}s to edit variables. Submit for review when done.`}</p>
+            {rules.map((r) => { const e = ruleErrors(r), on = r.id === cur.id; return (
+              <div key={r.id} className={"pb-ni" + (on ? " on" : "")} onClick={() => setActive(r.id)}>
+                <button type="button" className="pb-ni-t" aria-current={on ? "true" : undefined} onClick={() => { if (step === "review") { const el = document.getElementById("rv-" + r.id); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); } else scrollTo(r.id); }}><b>{r.title || `Untitled ${noun}`}</b></button>
+                {rules.length > 1 && step === "build" && <button type="button" className="icon" aria-label={"Remove " + (r.title || "untitled " + noun)} title="Remove" onClick={(ev) => { ev.stopPropagation(); remove(r.id); }}><X size={14} /></button>}
+              </div>
+            ); })}
+            {step === "build" && <div className="clist-foot pb-foot"><button type="button" className="clist-add pb-add" onClick={add}><Plus size={16} />Add {isProv ? "provision" : "rule"}</button></div>}
+          </nav>
+        )}
+        {drv ? null : step === "review" ? (
+          <main className="bd-main pb-main">
+            <div className="pb-rv-h"><h2 className="pb-rv-t">{rules.length} {rules.length === 1 ? noun : noun + "s"} to submit</h2><span className="muted">{isProv ? "Contract provisions" : typeLabel}</span></div>
+            {rules.map((r) => {
+              const rs = ruleSentence(r, contracts), rc = contracts.find((x) => x.id === r.scope), on = r.id === cur.id;
+              const sub = r.submit || {};
+              const setSub = (k) => (v) => setRules((all) => all.map((x) => (x.id === r.id ? { ...x, submit: { ...(x.submit || {}), [k]: v } } : x)));
+              return (
+                <section key={r.id} id={"rv-" + r.id} className={"bd-card pb-card pb-rv" + (on ? " act" : "")} onClick={(ev) => { if (!ev.target.closest("input, textarea, select, button")) setActive(r.id); }}>
+                  <div className="pb-ch"><span className="pb-rv-name">{r.title || `Untitled ${noun}`}</span><span className="grow" /><Chip>{rs.kindLabel}</Chip>{r.priority !== "" && <Chip>Priority {r.priority}</Chip>}</div>
+                  <div className="pb-in pb-rv-in">
+                    
+                    <div className="fxg">
+                      <DsField label="Rollout cap (optional)" value={sub.cap || ""} onChange={setSub("cap")} helper="Leave blank to apply to all encounters" />
+                      <DsField label="EOB / remittance (optional)" value={sub.claim || ""} onChange={setSub("claim")} placeholder={isProv && rc ? "835-910013" : ""} helper="The EOB or remittance to test this on, as in a dry run" />
+                      <DsField wide label="Estimated remittances impacted (optional)" value={sub.est || ""} onChange={setSub("est")} helper="Rough estimate used to prioritize QA review" />
+                    </div>
+                  </div>
+                </section>
+              );
+            })}
+            <p className="muted small pb-terms">By clicking Submit, you agree to the <button className="link" onClick={() => toast("QA Review Terms are not part of this demo")}>QA Review Terms</button>.</p>
+          </main>
+        ) : (
+          <main className="bd-main pb-main">
+          {rules.map((r) => editorCard(r))}
+        </main>
+        )}
+        {panel && (
+          <aside className="bd-panel pb-panel" aria-label="Preview">
+            {!drv && <PbResizer side="left" label="Resize the preview" value={panelW} min={320} max={760} onChange={(v) => setPanW(v)} />}
+            <div className="bd-ph" hidden={!!seedDry}>
+              <div className="bd-tl" role="tablist">{(seedDry ? [["test", "Test"]] : [["preview", "Preview"], ["json", "JSON"], ["test", "Test"]]).map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={panel === k} className={"bd-t" + (panel === k ? " on" : "")} onClick={() => { if (drv && k !== "test") closeDrv(); setPanel(k); }}>{l}</button>)}</div>
+              <span className="grow" />{drv ? <button type="button" className="bd-rail-b" aria-label="Close the dry run" title="Close the dry run" onClick={closeDrv}><X size={18} /></button> : <button type="button" className="bd-rail-b" aria-label="Close the preview" title="Close the preview" onClick={() => { setLastTab(panel); setPanel(null); }}><X size={18} /></button>}
+            </div>
+            <div className="bd-pad">
+              {panel === "preview" && (
+                <div className="pv-card pv2">
+                  <div className="pv2-top"><div className="pv2-ttl"><div className="pv2-eye">{isProv ? "Provision" : typeLabel}<span className="pv2-dot" />{sent.kindLabel}</div><div className="pv2-name">{cur.title || `Untitled ${noun}`}</div></div></div>
+                  <div className="pv2-rule"><span className="pv2-k if"><ListFilter size={14} />If</span><span className="pv2-v">{sent.when}</span><span className="pv2-k then"><ArrowRight size={14} />Then</span><span className="pv2-v">{sent.then}</span></div>
+                  {mx ? <div className="pv2-math"><div className="pv2-mh">How it's calculated</div><MathLead parts={mx.lead} ctx={{ contract: c }} /><div className="pv2-f">{fml(mx.f)}</div><div className="pv2-w">{String(mx.where).split(/,\s(?=[A-Z])/).map((w, k) => { const q = w.indexOf(" = "); return <span key={k} className="pv2-var">{q > 0 ? <><span className="muted">{w.slice(0, q)}</span><span className="b">{w.slice(q + 3)}</span></> : w}</span>; })}</div></div>
+                    : <div className="pv2-nomath"><Info size={14} />{isProv ? (c ? "Enter a value to see the math." : "Choose a contract to see the math.") : "Billing rules change the claim payload, not the expected amount."}</div>}
+                  
+                </div>
+              )}
+              {panel === "json" && <pre className="pb-json">{json}</pre>}
+              {panel === "test" && !drv && <DryRunLauncher key={cur.id + (c ? c.id : "")} rule={cur} contract={c} isProv={isProv} noun={noun} last={lastRun[cur.id]} onOpen={(args) => openDrv({ ...args, id: cur.id })} />}
+              {panel === "test" && drv && drvSum && (
+                <div className="drs">
+                  <div className="drs-c drs-l"><DryRunLauncher key={"run" + drv.id} init={drv} rule={drvRule} contract={c} isProv={isProv} noun={noun} last={drvSum} onOpen={(args) => setDrv({ ...args, id: drv.id })} /></div>
+                  <section className="drs-c drs-eob" aria-label="EOB">
+                    <div className="drv-ph"><span className="b">EOB</span></div>
+                    <div className="drv-pdf"><EobDoc eob={drv.eob} /></div>
+                  </section>
+                  <section className="drs-c drs-calc" aria-label="Calculation sheet">
+                    <div className="drv-ph"><span className="b">Calculation</span><span className={"drv-verdict " + (drvSum.variance > 0.005 ? "bad" : drvSum.variance < -0.005 ? "over" : "ok")}>{drvSum.variance > 0.005 ? "Underpaid " + fmt(drvSum.variance) : drvSum.variance < -0.005 ? "Overpaid " + fmt(-drvSum.variance) : "Paid as expected"}</span><span className="grow" /><DsBtn kind="secondary" prefix={<Download size={15} />} onClick={() => { downloadDryRunXlsx(drvSum.res, drv.eob, drvRule, c); toast("Downloaded the Excel output"); }}>Download Excel</DsBtn></div>
+                    <CalcSheet res={drvSum.res} />
+                    {drv.scope === "all" && (() => { const ran = sheetModel(drvSum.res).ran; if (ran.length < 2) return null; const rev = chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob); return Math.abs(rev.final - drvSum.res.final) > 0.005 ? <div className="drv-order">Runs in priority order: {ran.map((s2) => s2.r.title.replace(/ \(.*\)$/, "")).join(", then ")}. In the reverse order: <b>{fmt(rev.final)}</b>.</div> : null; })()}
+                  </section>
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Automations > Rules > Provisions > one provision: detail page (Air rule detail pattern) ---------- */
+const PEOPLE = { MA: "Mia Alvarez", SY: "Sam Yoon", SP: "Sofia Park", RC: "Ravi Chandra", KS: "Kai Simmons", LR: "Lorenza Ramirez" };
+function provVersion(t, c) {
+  const am = (c.amendments || []).filter((a) => t.section && String(a.reason || "").includes("Section " + t.section));
+  return { n: 1 + am.length, am };
+}
+function seedFromRow(row, contracts) {
+  const c = contracts.find((x) => x.id === row.cid); if (!c) return null;
+  const i = (c.terms || []).findIndex((x) => x.id === row.tid), t = c.terms[i];
+  const tr = termAsRule(t, c, i);
+  const calc = { kind: tr.calc.kind, value: String(tr.calc.value || "") };
+  return { ...newRule("provisions", 0, true), title: provName(t, c), priority: String(row.pri == null ? 0 : row.pri), scope: c.id, reason: t.summary, explain: sentence(t.then || t.summary), conds: tr.conds.map((x) => ({ ...x })), calc, start: t.start || "", end: t.end || "", editOf: row.id, editTid: t.id };
+}
+function ProvisionDetail({ row, rows, contracts, statusOf, onStatus, notes = [], onNote, onNav, onEdit, onDryRun, onSetTermDates, toast }) {
+  const c = contracts.find((x) => x.id === row.cid);
+  const t = c ? (c.terms || []).find((x) => x.id === row.tid) : null;
+  const [tab, setTab] = useState("content");
+  const [open, setOpen] = useState({ description: true, structure: true, effective: true, activity: true });
+  const [ctlOff, setCtlOff] = useState(false), [propOff, setPropOff] = useState(false);
+  const [note, setNote] = useState("");
+  const refs = { description: useRef(null), structure: useRef(null), effective: useRef(null), activity: useRef(null) };
+  const idx = rows.findIndex((r) => r.id === row.id);
+  const status = statusOf(row);
+  if (!c || !t) return <div className="pad muted">This provision is a draft waiting for review. Its detail opens once QA approves it.</div>;
+  const ver = provVersion(t, c), tr = termAsRule(t, c, 0);
+  const mx = mathOf(c, t, null);
+  const owner = PEOPLE[row.owner] || "Mia Alvarez";
+  const created = c.original || c.uploaded || "2025";
+  const act = [
+    { who: owner, ini: row.owner, text: "created this provision", v: "Version 1", when: created },
+    { sys: true, text: "activated this provision version", v: "Version 1", when: created },
+    ...ver.am.map((a) => [{ who: "Lorenza Ramirez", ini: "LR", text: `updated this provision from amendment v${a.version}`, v: `Version ${ver.n} (latest)`, when: a.on }, { sys: true, text: "deactivated this provision version", v: "Version 1", when: a.on }, { sys: true, text: "activated this provision version", v: `Version ${ver.n}`, when: a.on }]).flat(),
+    ...(t.start || t.end ? [{ who: "Lorenza Ramirez", ini: "LR", text: `set effective dates to ${ctDate(t.start || c.effectiveStart)} to ${ctDate(t.end || c.effectiveEnd)}`, when: "Today" }] : []),
+    ...notes,
+  ];
+  const go = (k) => { setOpen((o) => ({ ...o, [k]: true })); setTimeout(() => refs[k].current && refs[k].current.scrollIntoView({ block: "start", behavior: "smooth" }), 30); };
+  const sec = (k, title, children) => (
+    <section ref={refs[k]} className="pdt-sec">
+      <button type="button" className="pdt-sh" aria-expanded={open[k]} onClick={() => setOpen({ ...open, [k]: !open[k] })}><ChevronRight size={16} className={open[k] ? "rot" : ""} />{title}</button>
+      {open[k] && <div className="pdt-sb">{children}</div>}
+    </section>
+  );
+  const siblings = rows.filter((r) => r.cid === c.id).sort((a, b) => (a.pri ?? 99) - (b.pri ?? 99));
+  return (
+    <div className="pdt">
+      <div className="pdt-top">
+        <span className="pdt-id">{row.id} <span className="muted">(Version {ver.n})</span></span>
+        <button className="icon" aria-label="Copy link" title="Copy link" onClick={() => toast("Link copied")}><Link2 size={16} /></button>
+        <span className="grow" />
+        <span className="muted">{idx + 1} / {rows.length}</span>
+        <button className="icon" aria-label="Next provision" disabled={idx >= rows.length - 1} onClick={() => onNav(rows[idx + 1].id)}><ChevronDown size={18} /></button>
+        <button className="icon" aria-label="Previous provision" disabled={idx <= 0} onClick={() => onNav(rows[idx - 1].id)}><ChevronUp size={18} /></button>
+      </div>
+      <div className="pdt-body" style={{ gridTemplateColumns: `${ctlOff ? "44px" : "260px"} minmax(0,1fr) ${propOff ? "44px" : "300px"}` }}>
+        {ctlOff ? <nav className="bd-rail"><button className="bd-rail-b" aria-label="Show controls" onClick={() => setCtlOff(false)}><PanelLeftOpen size={18} /></button></nav> : (
+          <nav className="pdt-ctl" aria-label="Controls">
+            <div className="pdt-ph"><span className="b">Controls</span><span className="grow" /><button className="bd-rail-b" aria-label="Collapse controls" onClick={() => setCtlOff(true)}><PanelLeftClose size={18} /></button></div>
+            <div className="bd-tl pdt-tabs" role="tablist">{[["content", "Content"], ["priority", "Priority"]].map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} className={"bd-t" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>{l}</button>)}</div>
+            {tab === "content" ? (
+              <div className="pdt-nav">{[["description", "Description", FileText], ["structure", "Structure", Layers], ["effective", "Effective dates", CalendarDays], ["activity", "Activity", History]].map(([k, l, I]) => <button key={k} className="pdt-ni" onClick={() => go(k)}><I size={16} />{l}</button>)}</div>
+            ) : (
+              <div className="pdt-nav"><p className="muted small pdt-hint">Provisions on {c.number} run in this order.</p>{siblings.map((r) => <button key={r.id} className={"pdt-ni" + (r.id === row.id ? " on" : "")} onClick={() => onNav(r.id)}><span className="ch-pri">{r.pri ?? "-"}</span><span className="ellip">{r.name}</span></button>)}</div>
+            )}
+          </nav>
+        )}
+        <main className="pdt-main">
+          <div className="pdt-ph"><span className="b">Provision Details</span><span className="grow" /><DsBtn kind="neutral" onClick={onEdit}>Edit</DsBtn><DsBtn kind="neutral" prefix={<Play size={14} />} onClick={onDryRun}>Dry Run</DsBtn></div>
+          <div className="pdt-scroll">
+            <div className="pdt-in">
+              <h2 className="pdt-t">{row.name}</h2>
+              {sec("description", "Description", <>
+                <dl className="pdt-desc"><dt>Reason for the provision:</dt><dd>{t.section ? `Section ${t.section} of the ${c.masterPayer} agreement (${c.number}).` : `From the ${c.masterPayer} agreement.`}</dd><dt>Explanation of provision:</dt><dd>{t.summary}</dd></dl>
+              </>)}
+              {sec("structure", "Structure", <>
+                <div className="st-blk">
+                  <span className="st-chip trig"><LogIn size={14} />Trigger</span>
+                  <div className="st-tx">An EOB or remittance (835) is posted for a claim on {c.masterPayer} → provisions run in priority order to work out the expected allowed.</div>
+                </div>
+                <div className="st-blk">
+                  <div className="st-hd"><span className="st-chip"><ListFilter size={14} />Conditions: When</span><span className="grow" />{(t.source || t.page || t.section) && <button className="st-doc" aria-label="Show the clause in the contract" title={t.section ? "Section " + t.section : "Show the clause"} onClick={() => toast(t.section ? `Section ${t.section} of ${c.number}` : "Clause in the contract")}><FileText size={16} /></button>}</div>
+                  <div className="st-pe"><span className="st-pek"><FileText size={14} />From the contract{t.section ? `, section ${t.section}` : ""}</span><div className="st-pet">{sentence(t.when || "Every claim on this contract")}.</div></div>
+                  <div className="st-all"><span className="st-allk">{tr.match || "ALL"}</span><span className="muted">conditions are satisfied</span></div>
+                  <div className="st-pills">{tr.conds.map((x, i) => <span key={i} className="st-pill"><ListFilter size={14} /><span className="ellip">{x.field}</span><span className="st-op">{x.op}</span><span className="st-v ellip">{x.value}</span></span>)}</div>
+                </div>
+                <div className="st-blk">
+                  <div className="st-hd"><span className="st-chip"><Sigma size={14} />Calculation: Then</span></div>
+                  <div className="st-pe"><span className="st-pek"><FileText size={14} />From the contract{t.section ? `, section ${t.section}` : ""}</span><div className="st-pet">{sentence(t.then || t.summary)}.</div></div>
+                  <div className="st-pills">{(() => { const k = CALC_KINDS.find((x) => x[0] === tr.calc.kind); const v = tr.calc.kind === "carve2" ? "$250 + $100 / hour" : tr.calc.value; return <span className="st-pill"><Sigma size={14} /><span>{k ? k[1] : row.calcs[0].label}</span>{v !== "" && v != null && <><span className="st-op">{tr.calc.kind === "appeal" ? "of" : "at"}</span><span className="st-v">{k && k[2].startsWith("$") && typeof v === "number" ? "$" + v : v}{k && !k[2].startsWith("$") ? " " + k[2] : ""}</span></>}</span>; })()}</div>
+                  {mx ? <div className="pv2-math"><div className="pv2-mh">How it's calculated</div><MathLead parts={mx.lead} ctx={{ contract: c }} /><div className="pv2-f">{fml(mx.f)}</div><div className="pv2-w">{String(mx.where).split(/,\s(?=[A-Z])/).map((w, k) => { const q = w.indexOf(" = "); return <span key={k} className="pv2-var">{q > 0 ? <><span className="muted">{w.slice(0, q)}</span><span className="b">{w.slice(q + 3)}</span></> : w}</span>; })}</div></div>
+                  : <div className="pv2-nomath"><Info size={14} />No price math. This provision changes how claims are handled, not the expected amount.</div>}
+                </div>
+              </>)}
+              {sec("effective", "Effective dates", <>
+                <EffDates noLabel t={t} contract={c} onChange={(patch) => onSetTermDates(c.id, t.id, patch, row.name)} />
+                <div className="muted small">{c.number} runs {ctDate(c.effectiveStart)} to {ctDate(c.effectiveEnd)}. Claims with a date of service outside these dates skip this provision.</div>
+              </>)}
+              {sec("activity", "Activity", <>
+                <ol className="pdt-act">{act.map((a, i) => (
+                  <li key={i}>{a.sys ? <span className="pdt-tog" aria-hidden="true" /> : <span className="avatar pdt-av">{a.ini || "LR"}</span>}
+                    <span>{a.who && <b>{a.who} </b>}{a.text}{a.v && <> · <b>{a.v}</b></>} <span className="muted small">· {a.when}</span></span></li>
+                ))}</ol>
+                <div className="pdt-cm"><textarea rows={2} placeholder="Add a comment…" aria-label="Add a comment" value={note} onChange={(e) => setNote(e.target.value)} />
+                  <button className="icon" aria-label="Post comment" disabled={!note.trim()} onClick={() => { onNote({ who: "Lorenza Ramirez", ini: "LR", text: `commented: "${note.trim()}"`, when: "Just now" }); setNote(""); }}><ArrowUp size={16} /></button></div>
+              </>)}
+            </div>
+          </div>
+        </main>
+        {propOff ? <nav className="bd-rail pb-rrail"><button className="bd-rail-b" aria-label="Show properties" onClick={() => setPropOff(false)}><PanelRightOpen size={18} /></button></nav> : (
+          <aside className="pdt-props" aria-label="Properties">
+            <div className="pdt-ph"><span className="b">Properties</span><span className="grow" /><button className="bd-rail-b" aria-label="Collapse properties" onClick={() => setPropOff(true)}><PanelRightClose size={18} /></button></div>
+            <dl className="pdt-pl">
+              <dt>Provision ID</dt><dd>{row.id}</dd>
+              <dt>Version ID</dt><dd>{(700000 + parseInt(row.id.replace(/\D/g, ""), 10) * 37 + ver.n).toString()}</dd>
+              <dt>Priority</dt><dd><span className="rl-pri"><GripVertical size={12} />{row.pri ?? "-"}</span></dd>
+              <dt>Scope</dt><dd><span className="rl-chip"><Building2 size={14} /><span className="ellip">{c.masterPayer}</span></span><div className="muted small">{c.number}</div></dd>
+              <dt>Type</dt><dd><span className="rl-chip calc">{(() => { const k = row.calcs[0]; const I = k.icon; return <><I size={14} /><span className="ellip">{k.label}</span></>; })()}</span></dd>
+              <dt>State</dt><dd><span className="rl-chip ok"><CheckCircle2 size={14} />Published</span></dd>
+              <dt>Provision Status</dt><dd><label className={"pdt-st" + (status === "Active" ? " on" : "")}>{status === "Active" ? <Play size={12} /> : <Pause size={12} />}<select value={status} aria-label="Provision status" onChange={(e) => onStatus(e.target.value)}><option>Active</option><option>Inactive</option></select><ChevronDown size={14} /></label></dd>
+              <dt>Effective</dt><dd>{ctDate(t.start || c.effectiveStart)} to {ctDate(t.end || c.effectiveEnd)}<div className="muted small">{t.start || t.end ? "Set on this provision" : "Contract dates"}</div></dd>
+              <dt>Rollout Cap</dt><dd><span className="rl-chip"><Gauge size={14} />Fully Released</span></dd>
+            </dl>
+            <div className="pdt-last"><dt>Last Updated</dt><dd>{ver.am.length ? `${ver.am[ver.am.length - 1].on} by Lorenza Ramirez` : `${created} by ${owner}`}</dd></div>
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RuleListPage({ type, contracts, toast, onNew, drafts = [], onSetTermDates, onOpenRow, statusMap = {}, hits = {}, onApprove, ruleOn }) {
+  const isProv = type === "provisions";
+  const base = (isProv ? provRows(contracts, ruleOn) : type === "Billing" ? BILLING_RULES : []).map((r) => (statusMap[r.id] ? { ...r, status: statusMap[r.id] } : r));
+  const all = [...drafts, ...base];
+  const [tab, setTab] = useState(isProv ? "all" : "active");
+  const [q, setQ] = useState(""); const [searchOn, setSearchOn] = useState(false);
+  const [sel, setSel] = useState({});
+  let rows = all.filter((r) => (tab === "active" ? r.status === "Active" : tab === "drafts" ? r.state === "Draft" || r.state === "Requested" : true));
+  if (q) rows = rows.filter((r) => `${r.id} ${r.name} ${r.scope} ${r.summary}`.toLowerCase().includes(q.toLowerCase()));
+  const nDraft = all.filter((r) => r.state === "Draft" || r.state === "Requested").length, nAct = all.filter((r) => r.status === "Active").length;
+  const noun = isProv ? "Provisions" : "Rules";
+  const tabs = [["all", `All ${noun}` + (isProv ? ` (${all.length})` : "")], ["active", `Active ${noun}` + (isProv ? "" : ` (${nAct})`)], ["drafts", "Drafts" + (nDraft ? ` (${nDraft})` : "")]];
+  const nSel = rows.filter((r) => sel[r.id]).length, allOn = rows.length > 0 && nSel === rows.length;
+  return (
+    <div className="au rl">
+      <div className="au-top rl-top">
+        <div className="tabs" role="tablist">{tabs.map(([k, l]) => <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}</div>
+        <span className="grow" />
+        {searchOn ? <label className="sf rl-sf"><input autoFocus placeholder={"Search " + noun.toLowerCase()} aria-label={"Search " + noun.toLowerCase()} value={q} onChange={(e) => setQ(e.target.value)} onBlur={() => { if (!q) setSearchOn(false); }} /><Search size={16} /></label>
+          : <button className="icon" aria-label={"Search " + noun.toLowerCase()} onClick={() => setSearchOn(true)}><Search size={18} /></button>}
+        {rows.length > 0 && <button className="btn rl-sec" onClick={() => { downloadProvisionRowsXlsx(rows, isProv ? "provisions.xlsx" : slug(type) + "_rules.xlsx"); toast(`Exported ${rows.length} ${noun.toLowerCase()}`); }}><Download size={14} />Export</button>}
+        <button className="btn primary au-new" onClick={onNew}><Plus size={16} />New {isProv ? "Provision" : "Rule"}</button>
+      </div>
+      <div className="rl-bar"><button className="btn rl-pill" onClick={() => toast("Filters are not part of this demo")}><ListFilter size={14} />Filter</button><span className="grow" /><button className="btn rl-pill" onClick={() => toast("Display options are not part of this demo")}><SlidersHorizontal size={14} />Display</button></div>
+      {all.length === 0 ? <div className="empty rl-empty">The rules in {type} are not part of this demo. Billing and Contract provisions have sample rules.</div> : (
+        <div className="tblwrap fill rl-tw">
+          <table className="gtbl rlt">
+            <thead><tr>
+              <th className="sel"><input type="checkbox" aria-label="Select all" checked={allOn} ref={(el) => { if (el) el.indeterminate = nSel > 0 && !allOn; }} onChange={() => setSel(allOn ? {} : Object.fromEntries(rows.map((r) => [r.id, true])))} /></th>
+              <th className="rl-rad" aria-label="Run" /><th className="rl-prih">Priority <ArrowUp size={12} className="inl" /></th><th>ID</th><th>Scope</th><th>State</th><th>Status</th><th>Name</th><th>{isProv ? "Calculations" : "Actions"}</th>{isProv && <th className="r" title="Claims this provision ran on: its conditions matched and the date of service was inside its dates">Claims affected</th>}{isProv && <th>Effective</th>}{isProv && <th>Summary</th>}<th aria-label="Owner" />
+            </tr></thead>
+            <tbody>
+              {rows.map((r) => { const SI = r.scopeIcon; return (
+                <tr key={r.id} className="rl-row" onClick={() => (isProv && onOpenRow ? onOpenRow(r.id, rows) : toast("Rule details are not part of this demo"))}>
+                  <td className="sel" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={"Select " + r.id} checked={!!sel[r.id]} onChange={(e) => setSel({ ...sel, [r.id]: e.target.checked })} /></td>
+                  <td className="rl-rad"><Circle size={16} className="muted" /></td>
+                  <td><span className="rl-pri"><GripVertical size={12} />{r.pri == null ? "-" : r.pri}</span></td>
+                  <td className="nowrap">{r.id}</td>
+                  <td><span className="rl-chip" title={r.contract ? `${r.scope}, ${r.contract}` : r.scope}><SI size={14} /><span className="ellip">{r.scope}</span></span></td>
+                  <td><span className={"rl-chip" + (r.state === "Requested" ? " req" : r.state === "Draft" ? "" : " ok")}>{r.state === "Passed" ? <CheckCircle2 size={14} /> : r.state === "Draft" ? <Clock size={14} /> : r.state === "Requested" ? <Send size={14} /> : <Upload size={14} />}{r.state}</span></td>
+                  <td><span className={"rl-chip" + (r.status === "Active" ? " ok" : r.status === "Inactive" ? " off" : "")}>{r.status === "Active" ? <Play size={12} /> : r.status === "Inactive" ? <Pause size={12} /> : <FileText size={12} />}{r.status}</span></td>
+                  <td className="rl-name"><span className="ellip" title={r.name}>{r.name}</span></td>
+                  <td><span className="row gap nowrap">{r.calcs.map((cl, k) => { const CI = cl.icon; return <span key={k} className="rl-chip calc" title={cl.label}><CI size={14} /><span className="ellip">{cl.label}</span></span>; })}{r.more > 0 && <span className="rl-more">+{r.more}</span>}</span></td>
+                  {isProv && <td className="r">{r.tid ? (hits[r.tid] ? hits[r.tid].toLocaleString() : <span className="muted">0</span>) : r.state === "Requested" ? <button className="link small" onClick={(e) => { e.stopPropagation(); onApprove && onApprove(r.id); }}>Approve</button> : ""}</td>}
+                  {isProv && <td className="ec rl-eff" onClick={(e) => e.stopPropagation()}>{r.cid ? (
+                    <span className="rl-effc">
+                      <SheetCell type="date" value={r.start || r.cStart || ""} check={(v) => effErr(v, r.end || r.cEnd, { effectiveStart: r.cStart, effectiveEnd: r.cEnd })} onSave={(v) => onSetTermDates && onSetTermDates(r.cid, r.tid, { start: v === r.cStart ? "" : v }, r.name)} display={<span className={r.start ? "b" : ""}>{ctDate(r.start || r.cStart) || "n/a"}</span>} />
+                      <span className="muted">to</span>
+                      <SheetCell type="date" value={r.end || r.cEnd || ""} check={(v) => effErr(r.start || r.cStart, v, { effectiveStart: r.cStart, effectiveEnd: r.cEnd })} onSave={(v) => onSetTermDates && onSetTermDates(r.cid, r.tid, { end: v === r.cEnd ? "" : v }, r.name)} display={<span className={r.end ? "b" : ""}>{ctDate(r.end || r.cEnd) || "n/a"}</span>} />
+                    </span>) : <span className="muted small">{r.start || r.end ? `${ctDate(r.start) || "Contract"} to ${ctDate(r.end) || "contract"}` : "Contract dates"}</span>}</td>}
+                  {isProv && <td className="rl-sum"><span className="ellip" title={r.summary}>{r.summary}</span></td>}
+                  <td>{r.owner ? <span className="avatar rl-av">{r.owner}</span> : <span className="muted">-</span>}</td>
+                </tr>
+              ); })}
+              {!rows.length && <tr><td colSpan={isProv ? 13 : 10} className="empty">No {noun.toLowerCase()} here.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <BulkActionsBar count={nSel} onDeselect={() => setSel({})} icons={[{ label: `Export selected ${noun.toLowerCase()} (Excel)`, Icon: FileSpreadsheet, onClick: () => { const pick = rows.filter((r) => sel[r.id]); downloadProvisionRowsXlsx(pick, isProv ? "provisions_selected.xlsx" : slug(type) + "_rules_selected.xlsx"); toast(`Exported ${pick.length} ${pick.length === 1 ? noun.toLowerCase().replace(/s$/, "") : noun.toLowerCase()}`); } }]} />
+    </div>
+  );
+}
+
+function AutomationsPage({ contracts, toast, onOpenProvisions, onOpenType }) {
+  const terms = allProvTerms(contracts);
+  const byType = Object.fromEntries(PROV_TYPES.map((p) => [p.k, terms.filter((x) => provTypeOf(x.t) === p.k)]));
+  const provItems = [{ icon: Sigma, t: "Contract provisions", n: terms.length, d: "Payer contract provisions (base fee schedules, daily caps, MPPR, modifier reductions, and escalators) powering Expected Allowed.", go: () => onOpenProvisions() }];
+  const sections = [{ h: "Provisions", prov: true, items: provItems }, ...RULE_SECTIONS];
+  const [open, setOpen] = useState({ Provisions: true });
+  const provN = terms.length;
+  const kpis = [[1682 + provN, "Active rules"], [19 + 1, "Rule types"], [3, "Drafts in review", true], [0, "Drafts"]];
+  return (
+    <div className="au">
+      <div className="au-top">
+        <div className="au-tabs" role="tablist">
+          <button role="tab" aria-selected={false} onClick={() => toast("Workflows are not part of this demo")}>Workflows</button>
+          <button role="tab" aria-selected={true} className="on">Rules</button>
+        </div>
+        <span className="grow" />
+        <button className="btn primary au-new" onClick={() => onOpenType("new:Billing")}><Plus size={16} />New Rule</button>
+      </div>
+      <div className="au-body">
+        <div className="au-kpis">
+          {kpis.map(([n, l, review]) => (
+            <div key={l} className="au-kpi"><div className="au-kn"><span className="au-num">{n}</span><span className="au-kl">{l}</span></div>{review && <span className="au-wait"><Eye size={14} />Waiting for review</span>}</div>
+          ))}
+        </div>
+        {sections.map((sec) => {
+          const isOpen = !!open[sec.h];
+          const total = sec.items.reduce((s2, it) => s2 + it.n, 0);
+          return (
+            <section key={sec.h} className="au-sec" aria-label={sec.h}>
+              <button className="au-h" aria-expanded={isOpen} onClick={() => setOpen((o) => ({ ...o, [sec.h]: !isOpen }))}>
+                {isOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}<span>{sec.h}</span>
+                <span className="au-hn">{sec.items.length} type{sec.items.length === 1 ? "" : "s"} · {total} rule{total === 1 ? "" : "s"}</span>
+                
+              </button>
+              {isOpen && (
+                <div className="au-grid">
+                  {sec.items.map((it) => { const I = it.icon; return (
+                    <button key={it.t} className="au-card" onClick={() => (it.go ? it.go() : onOpenType(it.t))}>
+                      <span className="au-ic"><I size={18} /></span>
+                      <span className="au-ct">{it.t} ({it.n})</span>
+                      <span className="au-cd">{it.d}</span>
+                      {it.sub != null && <span className="au-cs">{it.sub ? `On ${it.sub} contract${it.sub === 1 ? "" : "s"}` : "Not on any contract yet"}</span>}
+                    </button>
+                  ); })}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -2828,7 +4292,7 @@ function claimStatus(d) {
   return { key: "paid", label: "Paid", Icon: CheckCircle2, workable: false };
 }
 function nextStep(d, st) {
-  if (st.key === "underpaid") return d.daysLeft < 0 ? "Appeal window closed" : d.pattern === "escalator" ? "Appeal: contract escalator not applied" : d.pattern === "pta" ? "Appeal: PTA rate reduced" : "Review payer edit (CO-97)";
+  if (st.key === "underpaid") return d.daysLeft < 0 ? "Appeal window closed" : d.pattern === "escalator" ? "Appeal: contract escalator not applied" : d.pattern === "pta" ? "Appeal: PTA rate reduced" : SCEN_PATTERN[d.pattern] ? "Appeal: " + SCEN_PATTERN[d.pattern].short.toLowerCase() : "Review payer edit (CO-97)";
   if (st.key === "paid" && d.status === "no_contract") return "Check this payment against a contract";
   if (st.key === "appealed") return d.appeal.status === "Won" ? "Post recovered payment" : d.appeal.status === "Denied" ? "Review the denial" : "Waiting on payer response";
   return "No action needed";
@@ -3094,6 +4558,13 @@ function ClaimFlyout({ d, onClose, startAppeal, openDoc }) {
         <table className="tbl compact"><thead><tr><th>CPT</th><th>Service</th><th className="r">Units</th><th className="r">Expected</th><th className="r">Paid</th><th className="r">Variance</th></tr></thead>
           <tbody>{d.lines.map((l, i) => { const e = d.lineExp[i]; const v = e == null ? null : r2(e - l.paid); return (
             <tr key={i}><td className="b">{l.cpt}{l.cq ? <Chip tone="grey">CQ</Chip> : null}</td><td>{CPT[l.cpt]}</td><td className="r">{l.units}</td><td className="r">{e == null ? "n/a" : fmt(e)}</td><td className="r">{fmt(l.paid)}</td><td className={"r" + (v > 0.005 ? " neg b" : "")}>{v == null ? "" : v > 0.005 ? "-" + fmt(v) : fmt(0)}</td></tr>); })}</tbody></table>
+        {d.trace && (
+          <div className="trc"><div className="b">How expected allowed was calculated</div>
+            <div className="trc-r"><span className="muted">Starting amount</span><span className="mono">{fmt(d.trace.start)}</span></div>
+            {d.trace.steps.map((s2, i) => <div key={i} className={"trc-r" + (s2.met ? "" : " off")}><span><span className="ch-pri">{s2.r.priority}</span> {s2.r.title}<span className="muted small"> · {s2.met ? s2.how : s2.why}</span></span><span className="mono">{s2.met ? fmt(s2.after) : ""}</span></div>)}
+            <div className="trc-r trc-t"><span>Expected allowed</span><span className="mono">{fmt(d.trace.final)}</span></div>
+          </div>
+        )}
         {d.status === "underpaid" && (
           <div className="why"><div className="b">Why this was flagged</div><div>{d.reason}</div><div className="muted">835 adjustment {PATTERN[d.pattern] ? PATTERN[d.pattern].carc : "CO-45"} on remittance {d.remitId}, posted {fmtDate(d.remitDate)}.</div></div>
         )}
@@ -3535,8 +5006,8 @@ const PEER_RATE = 5.9;
 const PEER_PCT_MEDICARE = { Commercial: 112, Medicare: 98, Medicaid: 76 };
 const D_RANGES = [["30", "Last 30 days"], ["90", "Last 90 days"], ["180", "Last 6 months"], ["365", "Last 12 months"]];
 const D_TEAL = "#9AE0D2", D_GREY = "#D6D6D6";
-const CAUSES = [["escalator", "Escalator not applied", "#9AE0D2"], ["pta", "PTA rate reduced", "#F2B66D"], ["bundling", "Payer edit (CO-97)", "#B7A6E8"]];
-const REASON_NEXT = { escalator: "Appeal: contract escalator not applied", pta: "Appeal: PTA rate reduced", bundling: "Review payer edit (CO-97)" };
+const CAUSES = [["escalator", "Escalator not applied", "#9AE0D2"], ["pta", "PTA rate reduced", "#F2B66D"], ["bundling", "Payer edit (CO-97)", "#B7A6E8"], ["flatshort", "Paid below the flat visit rate", "#8EC5F5"], ["capold", "Old visit cap applied", "#F5A3A3"], ["mpprprimary", "MPPR cut the primary unit", "#C9DE8A"], ["workhard", "Work hardening hour missing", "#E9C2F2"], ["unitcut", "Paid 3 units, not 4", "#A8D8C8"], ["mpprorder", "MPPR applied before the unit limit", "#F4D58D"]];
+const REASON_NEXT = { escalator: "Appeal: contract escalator not applied", pta: "Appeal: PTA rate reduced", bundling: "Review payer edit (CO-97)", flatshort: "Appeal: paid below the flat visit rate", capold: "Appeal: old visit cap applied", mpprprimary: "Appeal: MPPR cut the primary unit", workhard: "Appeal: work hardening hour missing", unitcut: "Appeal: paid 3 units, not 4", mpprorder: "Appeal: MPPR applied before the unit limit" };
 const fmtK = (n) => (n >= 1e6 ? "$" + (n / 1e6).toFixed(1) + "M" : n >= 1e4 ? "$" + Math.round(n / 1e3) + "K" : n >= 1e3 ? "$" + (n / 1e3).toFixed(1) + "K" : "$" + Math.round(n));
 const shortDate = (s) => new Date(s + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
 const monthEndOf = (s) => `${s.slice(0, 8)}${String(new Date(+s.slice(0, 4), +s.slice(5, 7), 0).getDate()).padStart(2, "0")}`;
@@ -4030,34 +5501,138 @@ const CHAPTERS = [
   { k: "connect", label: "Connect", line: "Load once. Scheduling, auth, and AR use it too.", page: "connections" },
 ];
 const PD_PAGES = ["contracts", "rvus", "fees", "hierarchy", "documents", "connections"];
+function CircleA({ size = 16 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.6" /><path d="M5.6 11.2 8 4.8l2.4 6.4M6.5 9h3" />
+    </svg>
+  );
+}
 const NAV = [
   { id: "ehr", g: "EHR", icon: ShieldPlus, items: ["Calendar", "Patients", "Inbox", "Preferences", "Interventions", "Pharmacy Requests", "Orders"].map((l) => ({ l })) },
   { id: "insights", g: "Insights", icon: Lightbulb, items: [{ l: "Overview" }, { l: "Dashboards", k: "dashboards", keys: ["dashboards"], dot: "peach" }, { l: "Performance Analysis" }, { l: "Revenue Analysis" }, { l: "Denials Analysis" }, { l: "A/R Report", dot: "blue" }, { l: "EHR Reports" }, { l: "My Reports" }, { l: "AI Report Builder", dot: "peach" }] },
   { id: "daily", g: "Daily Operations", icon: Calendar, items: [{ l: "Onboarding" }, { l: "Appointments (New)", dot: "peach" }, { l: "Prior Authorizations" }, { l: "Call Center" }, { l: "Agents Center" }, { l: "Claims", k: "claims", keys: ["claims"], dot: "peach" }, { l: "Claim Details" }, { l: "Encounter Details" }, { l: "Remittances", dot: "peach" }, { l: "Patient Responsibility" }] },
   { id: "utilities", g: "Utilities", icon: Wrench, items: ["Posting Tool", "EOB Creation", "Remittances (Old)"].map((l) => ({ l })) },
-  { id: "admin", g: "Admin Panel", icon: BookOpen, items: [{ l: "Practice Data", k: "contracts", keys: PD_PAGES }] },
+  { id: "automation", g: "Automation", icon: CircleA, items: [{ l: "Automations", dot: "blue", k: "automations", keys: ["automations"] }, { l: "Billing Rules" }, { l: "Patient Statements" }, { l: "Insurance Intake" }, { l: "Patient Workflows" }, { l: "Outreach Flows" }, { l: "Text Blasts" }, { l: "Charge Master" }] },
+  { id: "admin", g: "Admin Panel", icon: BookOpen, items: [{ l: "Audit Dashboard", dot: "peach" }, { l: "Audit Questions", dot: "peach" }, { l: "Chatbot Monitoring", dot: "peach" }, { l: "Practice Data", k: "contracts", keys: PD_PAGES }] },
 ];
-const NAV_OPEN = { ehr: false, insights: true, daily: true, utilities: true, admin: true };
+/* ---------- App shell, from the Air reference shell (Claims_Shell_FleetHome3): Air logo from Design System 3.0
+   node 109:10852, Home / Tasks / Inbox on top, and an icon rail when the navigation is collapsed ---------- */
+function AirLogo() {
+  /* Exact vector from Design System 3.0, node 109:10852 (Brand=Air, Mono=Yes). Fill follows text color token. */
+  return (
+    <div className="logo" role="img" aria-label="Air">
+      <svg width="66" height="40" viewBox="0 0 66 40" fill="currentColor" aria-hidden="true">
+        <path fillRule="evenodd" clipRule="evenodd" d="M16.8243 14.7113C16.8243 16.2469 18.0572 17.4918 19.5781 17.4918H24.1036C25.4444 17.4918 26.5314 18.5894 26.5314 19.9433C26.5314 21.2972 25.4444 22.3947 24.1036 22.3947H22.8431C16.0856 22.3947 10.6077 16.8634 10.6077 10.0401C10.6077 8.3611 11.9556 7 13.6184 7L13.716 7C15.4327 7 16.8243 8.40521 16.8243 10.1386V14.7113Z" />
+        <path fillRule="evenodd" clipRule="evenodd" d="M11.1671 25.2887C11.1671 23.7531 9.93423 22.5082 8.41337 22.5082H3.8878C2.54696 22.5082 1.46 21.4106 1.46 20.0567C1.46 18.7028 2.54696 17.6053 3.8878 17.6053H5.14836C11.9058 17.6053 17.3837 23.1366 17.3837 29.9599C17.3837 31.6389 16.0358 33 14.373 33H14.2754C12.5587 33 11.1671 31.5948 11.1671 29.8614V25.2887Z" />
+        <path d="M31.4064 27.8748L38.5872 12.2572H42.4538L49.6566 27.8748H45.9006L44.3761 24.3497H36.444L34.9195 27.8748H31.4064ZM37.6813 21.5162L37.5046 21.9401H43.3155L43.1387 21.5162L40.4211 15.1129L37.6813 21.5162Z" />
+        <path d="M51.1678 14.6444V12.1679H54.3714V14.6444H51.1678ZM51.1678 27.8748V15.693H54.3714V27.8748H51.1678Z" />
+        <path d="M56.6255 27.8748V15.693H59.8295V17.9241C60.7572 16.34 62.2155 15.4476 64.1822 15.4476C64.3145 15.4476 64.3809 15.4476 64.4914 15.4699V18.2811C64.1599 18.2365 63.8284 18.2142 63.4969 18.2142C61.9504 18.2142 60.5144 18.8389 59.8295 20.0214V27.8748H56.6255Z" />
+      </svg>
+    </div>
+  );
+}
+function AirLogoMark() {
+  return (
+    <svg width="28" height="28" viewBox="0 5 30 30" fill="currentColor" aria-hidden="true">
+      <path fillRule="evenodd" clipRule="evenodd" d="M16.8243 14.7113C16.8243 16.2469 18.0572 17.4918 19.5781 17.4918H24.1036C25.4444 17.4918 26.5314 18.5894 26.5314 19.9433C26.5314 21.2972 25.4444 22.3947 24.1036 22.3947H22.8431C16.0856 22.3947 10.6077 16.8634 10.6077 10.0401C10.6077 8.3611 11.9556 7 13.6184 7L13.716 7C15.4327 7 16.8243 8.40521 16.8243 10.1386V14.7113Z" />
+      <path fillRule="evenodd" clipRule="evenodd" d="M11.1671 25.2887C11.1671 23.7531 9.93423 22.5082 8.41337 22.5082H3.8878C2.54696 22.5082 1.46 21.4106 1.46 20.0567C1.46 18.7028 2.54696 17.6053 3.8878 17.6053H5.14836C11.9058 17.6053 17.3837 23.1366 17.3837 29.9599C17.3837 31.6389 16.0358 33 14.373 33H14.2754C12.5587 33 11.1671 31.5948 11.1671 29.8614V25.2887Z" />
+    </svg>
+  );
+}
+function PanelFilled() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="1.5" y="2" width="13" height="12" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M2 2h4.500v12H2z" fill="currentColor" />
+    </svg>
+  );
+}
+function ScribeGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="6" cy="5" r="2.6" fill="currentColor" />
+      <path d="M1.5 13c0-2.6 2-4.2 4.5-4.2S10.5 10.4 10.5 13z" fill="currentColor" />
+      <path d="M11.5 4.2c1 .8 1 2.8 0 3.6M13.2 2.8c2 1.6 2 5 0 6.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  );
+}
+const RAIL_ICONS = {
+  Calendar: CalendarDays, Patients: Users, Inbox: Inbox, Preferences: SlidersHorizontal, Interventions: Activity, "Pharmacy Requests": Pill, Orders: ClipboardList,
+  Overview: Home, Dashboards: LayoutDashboard, "Performance Analysis": TrendingUp, "Revenue Analysis": Landmark, "Denials Analysis": BarChart3,
+  "A/R Report": FileBarChart, "EHR Reports": FileSpreadsheet, "My Reports": FileText, "AI Report Builder": Sparkles,
+  Onboarding: CalendarCheck, "Appointments (New)": CalendarPlus, "Prior Authorizations": ShieldCheck, "Call Center": Headphones,
+  "Agents Center": Bot, Claims: Receipt, "Claim Details": FileSearch, "Encounter Details": ClipboardCheck, Remittances: Banknote, "Patient Responsibility": UserRound,
+  Automations: Zap, "Billing Rules": Scale, "Patient Statements": FileText, "Insurance Intake": ClipboardList, "Patient Workflows": Workflow, "Outreach Flows": Send, "Text Blasts": MessageSquare, "Charge Master": ListOrdered,
+  "Audit Dashboard": Gauge, "Audit Questions": HelpCircle, "Chatbot Monitoring": MessagesSquare,
+  "Posting Tool": ScrollText, "EOB Creation": FileText, "Remittances (Old)": History, "Practice Data": Database,
+};
+const NAV_TOP = [{ l: "Home", icon: Home }, { l: "Tasks", icon: CircleCheck, badge: 13 }, { l: "Inbox", icon: Inbox }];
+function IconRail({ page, onGo, onInert, onExpand }) {
+  const [tip, setTip] = useState(null);
+  const show = (e) => { const el = e.currentTarget, r = el.getBoundingClientRect(); setTip({ text: el.getAttribute("data-tip"), top: r.top + r.height / 2 }); };
+  const hide = () => setTip(null);
+  const tp = { onMouseEnter: show, onMouseLeave: hide, onFocus: show, onBlur: hide };
+  const btn = (it, key) => {
+    const I = it.icon || RAIL_ICONS[it.l] || FileText, on = !!it.k && it.keys.includes(page);
+    return (
+      <li key={key}><button className={"rail-i" + (on ? " on" : "")} aria-current={on ? "page" : undefined} aria-label={it.l + (it.badge ? ", " + it.badge + " open" : "")} data-tip={it.l} {...tp} onClick={() => { hide(); it.k ? onGo(it.k) : onInert(); }}>
+        <I size={18} aria-hidden="true" />{it.dot && <i className={"rail-dot " + it.dot} aria-hidden="true" />}{it.badge && <span className="rail-badge" aria-hidden="true">{it.badge}</span>}
+      </button></li>
+    );
+  };
+  return (
+    <nav className="rail" aria-label="Main">
+      <button className="rail-logo" aria-label="Show the full navigation" data-tip="Show navigation" {...tp} onClick={() => { hide(); onExpand(); }}><AirLogoMark /></button>
+      <div className="rail-scroll">
+        <ul>{NAV_TOP.map((it) => btn(it, "top" + it.l))}</ul>
+        {NAV.map((g) => { const G = g.icon; return (
+          <div key={g.id} className="rail-g" role="group" aria-label={g.g}>
+            <span className="rail-div" aria-hidden="true" />
+            <span className="rail-gh" data-tip={g.g} onMouseEnter={show} onMouseLeave={hide} aria-hidden="true"><G size={18} /></span>
+            <ul>{g.items.map((it) => btn(it, g.id + it.l))}</ul>
+          </div>
+        ); })}
+      </div>
+      <div className="rail-foot"><span className="avatar">LR</span></div>
+      {tip && <span className="rail-tip" role="tooltip" style={{ top: tip.top }}>{tip.text}</span>}
+    </nav>
+  );
+}
+
+const NAV_OPEN = { ehr: false, insights: false, daily: false, utilities: false, automation: true, admin: true };
 const CM_ITEMS = [["contracts", "Contracts"], ["rvus", "Medicare RVUs"], ["fees", "Fee schedules"], ["hierarchy", "Payer Hierarchy"], ["documents", "Documents"], ["connections", "Destination"]];
-const OTHER_ITEMS = ["Line Item Options", "Write-Off Reasons", "Skip Collection Reasons", "Adjustment Types", "Provider Credentialing"];
+const PD_SECTIONS = [
+  { h: "Billing", cm: true, items: ["Line Item Options", "Write-Off Reasons", "Skip Collection Reasons", "Adjustment Types", "Provider Credentialing", "Payers", "Service Charges", "Bank Accounts"] },
+  { h: "Practice", items: ["Providers", "Treatments"] },
+  { h: "Security", items: ["IP Allow List", "Kiosk Devices"] },
+  { h: "Other", items: ["CPT Matrix"] },
+];
 function PracticeNav({ page, onGo, onInert }) {
   const [open, setOpen] = useState(true);
   return (
     <aside className="subnav2" aria-label="Practice data">
-      <div className="sn-h">Billing</div>
-      <div className="sn-group">
-        <button className="sn-gh" aria-expanded={open} onClick={() => setOpen(!open)}><Circle size={16} /><span>Contract Management</span><ChevronUp size={20} className={open ? "" : "flipc2"} /></button>
-        {open && (
-          <div className="sn-body"><span className="sline" />
-            <div className="sn-list">{CM_ITEMS.filter(([k]) => k === "contracts" || k === "rvus").map(([k, l]) => <button key={k} className={"sn-item" + (page === k ? " on" : "")} onClick={() => onGo(k)}>{l}</button>)}</div>
-          </div>
-        )}
-      </div>
-      {OTHER_ITEMS.map((l) => <button key={l} className="sn-item top" onClick={onInert}><Circle size={16} />{l}</button>)}
+      {PD_SECTIONS.map((sec, si) => (
+        <div key={sec.h} className="sn-sec">
+          {si > 0 && <span className="sn-div" aria-hidden="true" />}
+          <div className="sn-h">{sec.h}</div>
+          {sec.cm && (
+            <div className="sn-group">
+              <button className="sn-item sn-gh2" aria-expanded={open} onClick={() => setOpen(!open)}><span className="grow">Contract Management</span><ChevronDown size={16} className={open ? "flip" : ""} /></button>
+              {open && (
+                <div className="sn-body"><span className="sline" />
+                  <div className="sn-list">{CM_ITEMS.filter(([k]) => k === "contracts" || k === "rvus").map(([k, l]) => <button key={k} className={"sn-item" + (page === k ? " on" : "")} aria-current={page === k ? "page" : undefined} onClick={() => onGo(k)}>{l}</button>)}</div>
+                </div>
+              )}
+            </div>
+          )}
+          {sec.items.map((l) => <button key={l} className="sn-item" onClick={onInert}>{l}</button>)}
+        </div>
+      ))}
     </aside>
   );
 }
-const CRUMBS = { rvus: ["Practice Data", "Medicare RVUs"], claims: ["Claims"], dashboards: ["Dashboards"], contracts: ["Practice Data", "Contracts"], fees: ["Practice Data", "Fee schedules"], hierarchy: ["Practice Data", "Payer Hierarchy"], documents: ["Practice Data", "Documents"], connections: ["Practice Data", "Destination"] };
+const CRUMBS = { automations: ["Automations"], rvus: ["Practice Data", "Medicare RVUs"], claims: ["Claims"], dashboards: ["Dashboards"], contracts: ["Practice Data", "Contracts"], fees: ["Practice Data", "Fee schedules"], hierarchy: ["Practice Data", "Payer Hierarchy"], documents: ["Practice Data", "Documents"], connections: ["Practice Data", "Destination"] };
 
 function AssistantPanel({ context, prompts = [], onClose }) {
   const [msgs, setMsgs] = useState([]);
@@ -4109,6 +5684,138 @@ function AssistantPanel({ context, prompts = [], onClose }) {
   );
 }
 
+/* ---------- Pricing claims with provisions (one engine for the dry run and the claims on the scenario contracts) ----------
+   Active, published provisions run in priority order; a provision only runs when the date of service is inside its dates. */
+function runChain(rules, c, d) {
+  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan);
+  const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
+  let st = { units, visit: flatRow ? flatRow.flat : null, extra: 0 };
+  const total = (s) => r2((s.visit != null ? s.visit : s.units.reduce((a, u) => a + u.rate, 0)) + s.extra);
+  const start = total(st);
+  const steps = rules.map((r) => {
+    const conds = r.conds.filter((x) => x.field && x.op);
+    const met0 = !conds.length || (r.match === "ALL" ? conds.every((x) => condMet(x, d)) : conds.some((x) => condMet(x, d)));
+    const inDates = (!r.start || d.dos >= r.start) && (!r.end || d.dos <= r.end);
+    if (!met0 || !inDates) return { r, met: false, why: !met0 ? "Conditions not met" : "Not in effect on this date of service" };
+    const before = total(st); const out = applyStep(st, r, d); st = out.s;
+    return { r, met: true, before, after: total(st), how: out.how };
+  });
+  const final = total(st);
+  /* line amounts: unit-priced visits keep each line's units; visit-level results are spread over the lines by their starting value */
+  let lines;
+  if (st.visit == null && !st.extra) lines = d.lines.map((_, li) => r2(st.units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0)));
+  else {
+    /* carved-out codes keep their own amounts; the visit amount is spread over the other lines */
+    const carve = d.lines.map(() => 0);
+    steps.forEach((s2) => { if (!s2.met) return; const k = s2.r.calc.kind, v = Number(s2.r.calc.value) || 0;
+      if (k === "carve") { const codes = ((s2.r.conds.find((x) => x.field === "CPT code") || {}).value || "97750").split(/,\s*/); d.lines.forEach((l, li) => { if (codes.includes(l.cpt)) carve[li] += v * l.units; }); }
+      if (k === "carve2") d.lines.forEach((l, li) => { if (l.cpt === "97545") carve[li] += 250 * l.units; if (l.cpt === "97546") carve[li] += 100 * l.units; }); });
+    const rest = r2(final - carve.reduce((a, b) => a + b, 0));
+    const w = d.lines.map((l, li) => (carve[li] ? 0 : units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0) || l.billed));
+    const spread = w.some((x) => x > 0) ? allocate(Math.max(0, rest), w) : d.lines.map(() => 0);
+    lines = d.lines.map((_, li) => r2(carve[li] + spread[li]));
+  }
+  return { start, final, lines, steps };
+}
+function provisionRules(c, off) {
+  return scenarioTerms([c]).filter(({ t }) => !(off && off[t.id])).map(({ t, i }) => termAsRule(t, c, i)).sort((a, b) => Number(a.priority) - Number(b.priority));
+}
+function priceWithProvisions(claim, c, off) { return runChain(provisionRules(c, off), c, claim); }
+const termInDates = (t, dos) => (!t.start || dos >= t.start) && (!t.end || dos <= t.end);
+function priceLegacy(claim, c, ruleOn, off) {
+  const ro = { ...(ruleOn || {}) };
+  (c.terms || []).forEach((t) => { if (t.ruleKey && ((off && off[t.id]) || !termInDates(t, claim.dos) || t.calcSpec)) ro[c.id + ":" + t.ruleKey] = false; });
+  const lines = expectedLines(claim, c, ro);
+  const extra = (c.terms || []).map((t, i) => ({ t, i })).filter(({ t }) => t.calcSpec && !(off && off[t.id])).map(({ t, i }) => termAsRule(t, c, i)).sort((a, b) => Number(a.priority) - Number(b.priority));
+  if (!extra.length) return { lines, extra };
+  const units = claim.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ li, cpt: l.cpt, rate: (lines[li] || 0) / l.units, billed: l.billed / l.units })));
+  let st = { units, visit: null, extra: 0 };
+  const start = r2(lines.reduce((a, x) => a + (x || 0), 0));
+  const steps = extra.map((r) => {
+    const conds = r.conds.filter((x) => x.field && x.op);
+    const met = (!conds.length || (r.match === "ALL" ? conds.every((x) => condMet(x, claim)) : conds.some((x) => condMet(x, claim)))) && termInDates(r, claim.dos);
+    if (!met) return { r, met: false, why: "Conditions not met" };
+    const before = r2(st.units.reduce((a, u) => a + u.rate, 0) + st.extra); const out = applyStep(st, r, claim); st = out.s;
+    return { r, met: true, before, after: r2((st.visit != null ? st.visit : st.units.reduce((a, u) => a + u.rate, 0)) + st.extra), how: out.how };
+  });
+  const out = claim.lines.map((_, li) => r2(st.units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0)));
+  const final = r2(out.reduce((a, x) => a + x, 0));
+  return { lines: out, extra, trace: { start, final, lines: out, steps } };
+}
+
+/* ---------- Claims for the six scenario contracts. About 40 each, with the payer mistake from each scenario on some. ---------- */
+const SCEN_PLAN = { granite: "granitePpo", bayview: "bayviewHmo", pioneer: "pioneerAdv", lakeshore: "lakeshoreWc", meridian: "meridianPpo", coastal: "coastalPpo" };
+const SCEN_PATTERN = {
+  flatshort: { prob: 0.9, short: "Paid below the flat visit rate", carc: "CO-45", reason: (d, c) => `${c.number} pays a flat ${fmt(110)} per visit. The payer paid ${fmt(d.paid)}.` },
+  capold: { prob: 0.85, short: "Old visit cap applied", carc: "CO-45", reason: () => "The contract caps a visit at the lesser of the fee schedule or $120. The payer applied a $100 cap." },
+  mpprprimary: { prob: 0.7, short: "MPPR cut the primary unit", carc: "CO-59", reason: () => "MPPR pays the unit with the highest practice-expense RVU in full. The payer reduced that unit too." },
+  workhard: { prob: 0.8, short: "Work hardening hour missing", carc: "CO-151", reason: () => "Work hardening pays $100 for each additional hour (97546). The payer paid one hour fewer than billed." },
+  unitcut: { prob: 0.75, short: "Paid 3 units, not 4", carc: "CO-119", reason: () => "The contract pays the 4 highest-paying units per visit. The payer paid only 3." },
+  mpprorder: { prob: 0.65, short: "MPPR applied before the unit limit", carc: "CO-59", reason: () => "The contract applies the 4-unit limit first, then MPPR. The payer applied MPPR first, which pays less." },
+};
+const SCEN_BAD = { granite: "flatshort", bayview: "capold", pioneer: "mpprprimary", lakeshore: "workhard", meridian: "unitcut", coastal: "mpprorder" };
+function makeScenarioClaims() {
+  const out = []; let n = 0;
+  MORE_CONTRACTS.filter((c) => SCENARIO_OF[c.id]).forEach((c) => {
+    const rnd = rng32(9100 + SCENARIO_OF[c.id] * 131);
+    const p = c.plans[0], states = String(p.states || "CT").split(/,\s*/);
+    const facs = FACILITIES.filter((f) => states.includes(f.state));
+    for (let k = 0; k < 40; k++) {
+      const bad = k % 5 === 2; /* 8 of 40 carry the scenario's payer mistake */
+      const pick = (a) => a[Math.floor(rnd() * a.length)];
+      let spec = [["97110", 1 + Math.floor(rnd() * 2)], ["97140", 1]];
+      if (rnd() < 0.6) spec.push(["97112", 1]);
+      if (rnd() < 0.6) spec.push(["97530", 1 + Math.floor(rnd() * 2)]);
+      if (c.id === "bayview" && rnd() < 0.4) spec.push(["97010", 1]);
+      if (["pioneer", "meridian", "coastal"].includes(c.id)) { if (rnd() < 0.5) spec.push(["97010", 1]); if (bad || rnd() < 0.5) spec = [["97110", 2], ["97530", 2], ["97140", 1], ...(c.id === "coastal" ? [["97112", 1]] : []), ["97010", 1]]; }
+      if (c.id === "lakeshore") { if (bad || rnd() < 0.3) spec.push(["97545", 1], ["97546", 2 + Math.floor(rnd() * 2)]); else if (rnd() < 0.3) spec.push(["97750", 1]); }
+      const from = c.effectiveStart > "2025-11-10" ? c.effectiveStart : "2025-11-10"; const span = daysBetween(from, "2026-10-25");
+      const dos = addDays(from, Math.floor(rnd() * span)), gap = 21 + Math.floor(rnd() * 10); /* spread over the year, never before the contract starts */
+      const claim = {
+        id: "CLM-26-" + (51000 + n * 7), patient: String.fromCharCode(65 + Math.floor(rnd() * 26)) + "." + String.fromCharCode(65 + Math.floor(rnd() * 26)) + ".",
+        pid: "PT-" + (52000 + Math.floor(rnd() * 9999)), dos, facility: pick(facs).name, state: states[0], planKey: SCEN_PLAN[c.id], plan: p.plan, master: c.masterPayer, contractId: c.id, group: p.payerGroup,
+        apptType: "Follow-up", cq: false, remitDate: addDays(dos, gap), remitId: "835-" + (910000 + n * 13),
+        lines: spec.map(([cpt, units]) => ({ cpt, units, cq: false, billed: r2((CHARGE_MASTER[cpt] || 60) * units) })),
+      };
+      const truth = priceWithProvisions(claim, c, null);
+      let paidTotal = truth.final, pattern = null;
+      if (bad) {
+        pattern = SEN_OK(c, claim, truth);
+        if (pattern) paidTotal = pattern.paid;
+      }
+      let paidLines = truth.lines.slice();
+      const short = r2(truth.final - paidTotal);
+      if (short > 0.005) {
+        const li = pattern && pattern.line ? claim.lines.findIndex((l) => l.cpt === pattern.line) : -1;
+        if (li >= 0) paidLines[li] = r2(paidLines[li] - short);
+        else { const cut = allocate(short, truth.lines.map((x) => x || 0)); paidLines = paidLines.map((x, i) => r2(x - cut[i])); }
+      }
+      claim.lines.forEach((l, i) => { l.paid = paidLines[i]; });
+      claim.pattern = pattern ? pattern.key : null;
+      claim.billed = r2(claim.lines.reduce((s, l) => s + l.billed, 0));
+      claim.paid = r2(claim.lines.reduce((s, l) => s + l.paid, 0));
+      claim.name = pick(FIRST) + " " + pick(LAST); claim.provider = pick(PROVIDERS); claim.assignee = null;
+      out.push(claim); n++;
+    }
+  });
+  return out;
+}
+/* the underpaid amount for a scenario's payer mistake, worked from the same engine */
+function SEN_OK(c, claim, truth) {
+  const key = SCEN_BAD[c.id], rules = provisionRules(c, null);
+  if (key === "flatshort") return { key, paid: truth.final - 10 };
+  if (key === "capold") { const ffs = truth.start; return truth.final > 100 && ffs > 100 ? { key, paid: 100 } : null; }
+  if (key === "mpprprimary") { const pe = (cpt) => RVUS.find((x) => x.cpt === cpt) || { pe: 0, share: 0 }; const top = claim.lines.map((l) => l.cpt).sort((a, b) => pe(b).pe - pe(a).pe)[0]; const rate = lineRate(c, claim, top) || 0; return { key, paid: truth.final - r2(0.5 * pe(top).share * rate), line: top }; }
+  if (key === "workhard") { const l = claim.lines.find((x) => x.cpt === "97546"); return l && l.units >= 2 ? { key, paid: truth.final - 100, line: "97546" } : null; }
+  if (key === "unitcut") { const kept = claim.lines.flatMap((l) => Array.from({ length: l.units }, () => ({ cpt: l.cpt, r: lineRate(c, claim, l.cpt) || 0 }))).sort((a, b) => b.r - a.r); return kept.length >= 4 ? { key, paid: truth.final - kept[3].r, line: kept[3].cpt } : null; }
+  if (key === "mpprorder") { const rev = [...rules].sort((a, b) => (a.calc.kind === "mppr" ? -1 : 1) - (b.calc.kind === "mppr" ? -1 : 1)); const alt = runChain(rev, c, claim).final; return alt < truth.final - 0.005 ? { key, paid: alt } : null; }
+  return null;
+}
+const SCENARIO_CLAIMS = makeScenarioClaims();
+CLAIMS.push(...SCENARIO_CLAIMS);
+Object.assign(PATTERN, SCEN_PATTERN);
+Object.entries(SCEN_PLAN).forEach(([cid, key]) => { const c = MORE_CONTRACTS.find((x) => x.id === cid); if (c) PLAN_META[key] = { plan: c.plans[0].plan, master: c.masterPayer, contractId: cid, group: c.plans[0].payerGroup, w: 0 }; });
+
 export default function App() {
   const [page, setPage] = useState("contracts");
   const [chapter, setChapter] = useState("load");
@@ -4123,6 +5830,11 @@ export default function App() {
   const [addModal, setAddModal] = useState(false);
   const [uploadStart, setUploadStart] = useState(null);
   const [uploadReady, setUploadReady] = useState(false);
+  const [auView, setAuView] = useState(null);
+  const [ruleDrafts, setRuleDrafts] = useState([]);
+  const [pendingReview, setPendingReview] = useState([]);
+  const [auDetail, setAuDetail] = useState(null), [auRows, setAuRows] = useState([]), [seed, setSeed] = useState(null), [provStatus, setProvStatus] = useState({}), [provNotes, setProvNotes] = useState({});
+  const [rvu, setRvu] = useState({ year: RVU_YEAR, rows: RVUS, source: "CMS PPRRVU25_JAN.csv" });
   const [upProg, setUpProg] = useState([]);
   const [upSettled, setUpSettled] = useState(false);
   const [drawerRow, setDrawerRow] = useState(null);
@@ -4148,17 +5860,29 @@ export default function App() {
 
   useEffect(() => { if (!upload && !appealIds && !feeFlow) setAiHook(null); }, [upload, appealIds, feeFlow]);
   const loaded = contracts.some((c) => c.id === "cascadia");
-  const claims = useMemo(() => CLAIMS.map((c) => { const d = derive(c, contracts, ruleOn, appeals); if (assign[c.id] !== undefined) d.assignee = assign[c.id]; return d; }), [contracts, ruleOn, appeals, assign]);
+  const provOff = useMemo(() => { const off = {}; provRows(contracts, ruleOn).forEach((r) => { if (provStatus[r.id] === "Inactive") off[r.tid] = true; }); return off; }, [contracts, provStatus, ruleOn]);
+  const claims = useMemo(() => CLAIMS.map((c) => { const d = derive(c, contracts, ruleOn, appeals, provOff); if (assign[c.id] !== undefined) d.assignee = assign[c.id]; return d; }), [contracts, ruleOn, appeals, assign, provOff]);
+  /* claims each provision changed (it ran and moved the amount) */
+  const provHits = useMemo(() => {
+    const m = {};
+    claims.forEach((d) => {
+      if (d.trace) d.trace.steps.forEach((s2) => { if (s2.met && s2.r.tid) m[s2.r.tid] = (m[s2.r.tid] || 0) + 1; });
+      const c = contracts.find((x) => x.id === d.contractId);
+      if (!c || SCENARIO_OF[c.id]) return;
+      (c.terms || []).forEach((t) => { if (!t.ruleKey || t.calcSpec || provOff[t.id] || !ruleOn[c.id + ":" + t.ruleKey] || !termInDates(t, d.dos)) return; const ok = t.ruleKey === "pta" ? d.cq || (d.lines || []).some((l) => l.cq) : t.ruleKey === "escalator" ? !c.escalatorStart || d.dos >= c.escalatorStart : true; if (ok) m[t.id] = (m[t.id] || 0) + 1; });
+    });
+    return m;
+  }, [claims, contracts, ruleOn, provOff]);
   const hero = claims.find((c) => c.id === HERO_ID);
   const flowShown = !!upload && (upload !== "pdf" || !uploadStart || uploadReady);
   const toast = (m) => { setMsg(m); setTimeout(() => setMsg(""), 3800); };
 
   const publish = (c, quiet, approved = []) => {
     setContracts((prev) => [...prev.filter((x) => x.id !== c.id), c]);
-    setRuleOn((p) => { const n = { ...p }; c.terms.forEach((x) => { if (x.ruleKey) n[c.id + ":" + x.ruleKey] = approved.includes(x.id) ? "draft" : false; }); return n; });
+    setRuleOn((p) => { const n = { ...p }; c.terms.forEach((x) => { if (x.ruleKey) n[c.id + ":" + x.ruleKey] = true; }); return n; });
     setCreatedTerms((p) => { const n = { ...p }; c.terms.forEach((x) => { if (!x.ruleKey && isRuleable(x)) n[x.id] = approved.includes(x.id) ? "draft" : false; }); return n; });
     setRuleLog((l) => [...approved.map((id) => ({ d: fmtDate(TODAY), t: `Rule added as draft: ${(c.terms.find((x) => x.id === id) || {}).summary} (${c.number})` })), ...l]);
-    if (!quiet) toast(`Published ${c.masterPayer}: ${c.plans.length} plans, ${c.rows.length} rate rows. ${approved.length} of ${ruleIds(c).length} rules added to Rules as drafts.`);
+    if (!quiet) toast(`Published ${c.masterPayer}: ${c.plans.length} plans, ${c.rows.length} rate rows. Its provisions are active in Automations.`);
   };
   const go = (k) => {
     const ch = CHAPTERS.find((x) => x.k === k);
@@ -4174,6 +5898,22 @@ export default function App() {
     setPending(null);
   }, [pending, loaded, contracts]);
 
+  /* Approve a Requested provision: it joins its contract as published and active, and starts pricing claims */
+  const approveDraft = (rowId) => {
+    const dr = ruleDrafts.find((x) => x.type === "provisions" && x.row.id === rowId); if (!dr || !dr.row.spec) return;
+    const r = dr.row.spec, c = contracts.find((x) => x.id === r.scope); if (!c) { toast("Choose a contract for this provision first"); return; }
+    const sent = ruleSentence(r, contracts);
+    const spec = { match: r.match, conds: r.conds.filter((x) => x.field && x.op && x.field !== "Plan"), calc: { kind: r.calc.kind, value: Number(r.calc.value) || 0 } };
+    const orig = r.editOf ? provRows(contracts).find((x) => x.id === r.editOf) : null;
+    const term = { prvId: orig ? undefined : rowId, id: orig ? orig.tid : "ap-" + rowId, section: orig ? (c.terms.find((t) => t.id === orig.tid) || {}).section : "", category: r.calc.kind === "appeal" ? "Appeals" : "Rate", title: r.title || "", summary: r.explain || sent.then, when: sent.when, then: sent.then, start: r.start || "", end: r.end || "", priority: r.priority === "" ? 99 : Number(r.priority), calcSpec: spec };
+    setContracts((prev) => prev.map((x) => (x.id !== c.id ? x : { ...x, terms: orig ? x.terms.map((t) => (t.id === orig.tid ? { ...t, ...term } : t)) : [...x.terms, term] })));
+    setRuleDrafts((d) => d.filter((x) => x !== dr));
+    toast(`Approved ${rowId}${orig ? ", " + orig.id + " updated" : ""}. It now prices claims on ${c.masterPayer}.`);
+  };
+  const setTermDates = (cid, tid, patch, name) => {
+    setContracts((prev) => prev.map((c) => (c.id !== cid ? c : { ...c, terms: c.terms.map((t) => (t.id === tid ? { ...t, ...patch } : t)) })));
+    toast(`Effective dates updated on ${name || "the provision"}`);
+  };
   const editContract = (id, patch, label) => {
     let num = "";
     setContracts((prev) => prev.map((c) => {
@@ -4195,7 +5935,9 @@ export default function App() {
   const openDoc = (id, hl, page) => setDoc({ id, hl, page });
   const detail = openClaim ? claims.find((c) => c.id === openClaim) : null;
   const thread = hero ? (hero.appeal ? (hero.appeal.status === "Won" ? `${fmt(hero.variance)} recovered` : "Appeal submitted") : hero.status === "underpaid" ? `${fmt(hero.variance)} underpaid` : hero.status === "no_contract" ? "No contract on file" : "Paid as expected") : "";
-  const crumb = appealIds ? ["Claims", appealIds.length === 1 ? appealIds[0] : "Appeal package"] : CRUMBS[page];
+  const auT = auView && auView.startsWith("new:") ? auView.slice(4) : auView;
+  const building = page === "automations" && !!auView && auView.startsWith("new:");
+  const crumb = page === "automations" && auView ? [{ l: "Automations", go: () => setAuView(null) }, { l: "Rules", go: () => setAuView(null) }, ...(auView.startsWith("new:") ? [{ l: auT === "provisions" ? "Provisions" : auT, go: () => { setSeed(null); setAuView(auT); } }, seed && seed.rule ? (seed.dry ? "Dry run " : "Edit ") + seed.rule.editOf : auT === "provisions" ? "Create New Provision" : "Create New Rule"] : auDetail && auT === "provisions" ? [{ l: "Provisions", go: () => setAuDetail(null) }, auDetail] : [auT === "provisions" ? "Provisions" : auT])] : appealIds ? ["Claims", appealIds.length === 1 ? appealIds[0] : "Appeal package"] : CRUMBS[page];
   const underAll = claims.filter((c) => c.status === "underpaid");
   const baseContext = `Page: ${CRUMBS[page].join(" / ")}. Contracts on file: ${contracts.map((c) => `${c.masterPayer} (${c.plans.map((p) => p.plan + ", " + METHOD[p.method] + (p.discountPct ? " " + p.discountPct + "%" : "") + (p.flatRate ? " $" + p.flatRate : "")).join("; ")}; appeals due within ${c.disputeDays} days of remittance)`).join(" | ")}. Sample claims: ${claims.length}; underpaid: ${underAll.length} totalling ${fmt(underAll.reduce((s, c) => s + c.variance, 0))}; high recoverability and open: ${underAll.filter((c) => c.level === "High" && !c.appeal).length}; appeals filed: ${claims.filter((c) => c.appeal).length}. Featured claim ${HERO_ID}: ${hero ? hero.reason : ""} Expected allowed is calculated per claim line from the contract (fee schedule x rate, then escalator and PTA rules) and compared with the 835 at posting. Axiom: the billing calculator retires into the new EMR, Axiom is not needed for claim level expected reimbursement, and can stay for planning through a Databricks feed.`;
   const basePrompts = { contracts: [{ q: "Which payers have contracts on file?" }, { q: "How is expected allowed calculated?" }], connections: [{ q: "Do we still need Axiom?" }, { q: "Which teams use the contract?" }], fees: [{ q: "Which fee schedules are loaded?" }, { q: "Which contracts use the Medicare schedule?" }], hierarchy: [{ q: "Which payers have more than one plan?" }], documents: [{ q: "Which contracts have a document on file?" }], claims: [{ q: "Which underpaid claims should I appeal first?" }, { q: `Why was ${HERO_ID} flagged?` }], dashboards: [{ q: "Which payer is furthest from peers?" }, { q: "How much is at risk this month?" }, { q: "Why did the rate fall in October?" }] }[page] || [];
@@ -4225,10 +5967,14 @@ export default function App() {
         </div>
       )}
       
-      <div className={"shell" + (flowShown || appealIds || feeFlow ? " flowing" : "") + (navOff ? " navoff" : "")}>
+      <div className={"shell" + (flowShown || appealIds || feeFlow ? " flowing" : "") + (navOff || building ? " navoff" : "")}>
+        {(navOff || building) && <IconRail page={page} onGo={(k) => { setPage(k); setOpenClaim(null); setAuView(null); setAuDetail(null); setSeed(null); }} onInert={() => toast("Not part of this demo")} onExpand={() => setNavOff(false)} />}
         <nav className="sidecol" aria-label="Main">
-          <div className="logo">Air</div>
+          <AirLogo />
           <div className="sidescroll">
+            <ul className="snav-top">
+              {NAV_TOP.map((it) => { const I = it.icon; return <li key={it.l}><button className="shead snav-ti" onClick={() => toast("Not part of this demo")}><I size={16} /><span>{it.l}</span>{it.badge && <span className="snav-badge" aria-label={it.badge + " open"}>{it.badge}</span>}</button></li>; })}
+            </ul>
             {NAV.map((g) => {
               const Ic = g.icon, isOpen = navOpen[g.id];
               return (
@@ -4238,7 +5984,7 @@ export default function App() {
                     <div className="sbody"><span className="sline" />
                       <div className="slist">
                         {g.items.map((it) => (
-                          <button key={it.l} className={"ni" + (it.k && it.keys.includes(page) ? " on" : "") + (it.k ? "" : " off")} onClick={() => { if (it.k) { setPage(it.k); setOpenClaim(null); } else toast("Not part of this demo"); }}>
+                          <button key={it.l} className={"ni" + (it.k && it.keys.includes(page) ? " on" : "") + (it.k ? "" : " off")} onClick={() => { if (it.k) { setPage(it.k); setOpenClaim(null); setAuView(null); setAuDetail(null); setSeed(null); } else toast("Not part of this demo"); }}>
                             <span>{it.l}</span>{it.dot && <i className={"ndot " + it.dot} aria-hidden="true" />}
                           </button>
                         ))}
@@ -4249,25 +5995,32 @@ export default function App() {
               );
             })}
           </div>
-          <div className="sfoot"><span className="avatar">LR</span><Settings size={16} /><span className="grow" /><HelpCircle size={16} /></div>
+          <div className="sfoot"><span className="avatar">LR</span><button className="icon" aria-label="Settings" onClick={() => toast("Not part of this demo")}><Settings size={16} /></button><span className="grow" /><button className="icon" aria-label="Help" onClick={() => toast("Not part of this demo")}><HelpCircle size={16} /></button></div>
         </nav>
         <div className="rightcol">
           <header className="hdr">
-            <div className="hdr-l"><button className="icon hbtn" aria-label={navOff ? "Show navigation" : "Hide navigation"} aria-pressed={navOff} onClick={() => setNavOff(!navOff)}><PanelLeft size={16} /></button><div className="bc">{crumb.length > 1 && <><span className="bc-link">{crumb[0]}</span><span className="bc-sep">/</span></>}<span className="bc-cur">{crumb[crumb.length - 1]}</span></div></div>
-            <div className="hdr-c"><Bell size={16} /><div className="gsearch"><Search size={16} />Global Search<span className="kbd">⌘K</span></div></div>
-            <div className="hdr-r"><span className="aitab"><Mic size={16} />Scribe</span><button className={"aitab" + (aiOpen ? " on" : "")} aria-pressed={aiOpen} onClick={() => setAiOpen(!aiOpen)}><Sparkles size={16} />Athelas AI</button></div>
+            <div className="hdr-l"><button className="icon hbtn" aria-label={navOff ? "Show navigation" : "Hide navigation"} aria-pressed={navOff} onClick={() => setNavOff(!navOff)}><PanelFilled /></button><div className="bc">{crumb.slice(0, -1).map((c, i) => <React.Fragment key={i}>{typeof c === "object" ? <button className="bc-link bc-btn" onClick={c.go}>{c.l}</button> : <span className="bc-link">{c}</span>}<span className="bc-sep">/</span></React.Fragment>)}<span className={"bc-cur" + (crumb.length > 2 ? " pill" : "")}>{crumb[crumb.length - 1]}</span></div></div>
+            <div className="hdr-c"><button className="icon" aria-label="Notifications" onClick={() => toast("Not part of this demo")}><Bell size={16} /></button><button className="gsearch" onClick={() => toast("Not part of this demo")}><Search size={16} />Global Search<span className="kbd">⌘K</span></button></div>
+            <div className="hdr-r"><button className="aitab icononly" aria-label="Voice" onClick={() => toast("Not part of this demo")}><ScribeGlyph /></button><button className="aitab" onClick={() => toast("Not part of this demo")}><Mic size={16} />Scribe</button><button className={"aitab" + (aiOpen ? " on" : "")} aria-pressed={aiOpen} onClick={() => setAiOpen(!aiOpen)}><Sparkles size={16} />Athelas AI</button></div>
           </header>
           <div className="workrow">
           <main className={"canvas" + (flowShown || appealIds || feeFlow ? " flowing" : PD_PAGES.includes(page) ? " pdc" : "")}>
             {appealIds ? <AppealPackageFlow key={appealIds.join()} ids={appealIds} claims={claims} setAiHook={setAiHook} onCancel={() => setAppealIds(null)} onSubmit={submitAppeals} onViewAppeals={() => { setAppealIds(null); setView("cv-appeals"); setSel([]); setPage("claims"); }} /> : feeFlow && !upload ? <FeeScheduleFlow key={String(feeFlow.hint)} hint={feeFlow.hint} existing={[...deriveSchedules(rawContracts), ...schedules]} contracts={rawContracts} schedules={schedules} setAiHook={setAiHook} onCancel={() => setFeeFlow(false)} onPublish={(s) => { setSchedules((p) => [...p.filter((x) => x.id !== s.id), s]); setFeeFlow(false); setPage("fees"); toast(`Published ${s.name}: ${s.rows} codes.`); }} /> : <>
-            {upload && <div className={"flowhost" + (flowShown ? "" : " hide")}><AddContractFlow key={upload} mode={upload} start={upload !== "csv" ? uploadStart : null} setAiHook={setAiHook} onProgress={setUpProg} onSettled={() => setUpSettled(true)} onCancel={() => setUpload(false)} onPublish={(es, stay) => { if (es[0] && es[0].amend) { const e0 = es[0], am = e0.amend; let v = 2, num = ""; setContracts((prev) => prev.map((c) => { if (c.id !== am.baseId) return c; v = (c.version || 1) + 1; num = c.number; return { ...e0.contract, id: c.id, number: c.number, version: v, uploaded: "Today", original: c.original || c.uploaded, amendments: [...(c.amendments || []), { version: v, on: TODAY, file: am.name, reason: am.reason || (am.kept ? `${am.kept} change${am.kept === 1 ? "" : "s"} from ${am.name}` : "Edited from " + am.name) }] }; })); setUpload(false); setTimeout(() => toast(`Saved ${num} as v${v}. ${am.kept} of ${am.diffs.length} amendment changes kept.`), 0); return; } es.forEach((e) => publish(e.contract, true, e.approved)); if (!stay) setUpload(false); setChapter("understand"); const all = es.reduce((s, e) => s + ruleIds(e.contract).length, 0), ok = es.reduce((s, e) => s + e.approved.length, 0); toast(`Published ${es.length} contract${es.length === 1 ? "" : "s"}. ${all ? (ok === all ? `${ok} rule${ok === 1 ? "" : "s"} added to Rules as drafts. Activate ${ok === 1 ? "it" : "them"} there.` : `${ok} of ${all} rules added to Rules as drafts, ${all - ok} not added.`) : ""}`); }} /></div>}
+            {upload && <div className={"flowhost" + (flowShown ? "" : " hide")}><AddContractFlow key={upload} mode={upload} start={upload !== "csv" ? uploadStart : null} setAiHook={setAiHook} onProgress={setUpProg} onSettled={() => setUpSettled(true)} onCancel={() => setUpload(false)} onPublish={(es, stay, pending) => { setPendingReview(pending && pending.length ? pending : []); if (es[0] && es[0].amend) { const e0 = es[0], am = e0.amend; let v = 2, num = ""; setContracts((prev) => prev.map((c) => { if (c.id !== am.baseId) return c; v = (c.version || 1) + 1; num = c.number; return { ...e0.contract, id: c.id, number: c.number, version: v, uploaded: "Today", original: c.original || c.uploaded, amendments: [...(c.amendments || []), { version: v, on: TODAY, file: am.name, reason: am.reason || (am.kept ? `${am.kept} change${am.kept === 1 ? "" : "s"} from ${am.name}` : "Edited from " + am.name) }] }; })); setUpload(false); setTimeout(() => toast(`Saved ${num} as v${v}. ${am.kept} of ${am.diffs.length} amendment changes kept.`), 0); return; } es.forEach((e) => publish(e.contract, true, e.approved)); if (!stay) setUpload(false); setChapter("understand"); const np = es.reduce((s, e) => s + (e.contract.terms || []).filter((t) => t.category !== "Appeals").length, 0); toast(`Published ${es.length} contract${es.length === 1 ? "" : "s"}. ${np} provision${np === 1 ? " is" : "s are"} now active in Automations.`); }} /></div>}
             {!flowShown && <>
-            {PD_PAGES.includes(page) ? (
+            {page === "automations" ? (auView && auView.startsWith("new:") ? <RuleBuilder key={auView + (seed ? seed.key : "")} seed={seed} onExitDry={() => { const back = seed && seed.rule && seed.rule.editOf; setSeed(null); setAuView("provisions"); setAuDetail(back || null); }} type={auView.slice(4)} contracts={contracts} toast={toast} onCancel={() => { setSeed(null); setAuView(auView.slice(4)); }}
+                onSubmit={(rs) => { const t = auView.slice(4); setRuleDrafts((d) => [...rs.map((r, i) => { const c = contracts.find((x) => x.id === r.scope); const k = CALC_KINDS.find((x) => x[0] === r.calc.kind); return { type: t, row: { id: (t === "provisions" ? "PRV-" : "BIL-") + (900 + d.length + i), scope: c ? c.masterPayer : t === "provisions" ? "No contract" : "Athelas", scopeIcon: t === "provisions" ? Building2 : Globe, contract: c ? c.number : "", state: "Requested", status: "Inactive", name: r.title || "Untitled " + (t === "provisions" ? "provision" : "rule"), calcs: [{ icon: t === "provisions" ? Sigma : Workflow, label: t === "provisions" ? `${k ? k[1].split(",")[0].replace(" (MPPR)", "") : r.calc.kind}${r.calc.value ? " · " + (k && k[2].startsWith("$") ? "$" + r.calc.value : r.calc.value + (k && k[2].startsWith("%") ? "%" : " " + (k ? k[2] : ""))) : ""}` : r.calc.kind }], more: 0, summary: r.explain, owner: "LR", pri: r.priority === "" ? null : Number(r.priority), start: r.start || "", end: r.end || "", spec: r, cidScope: r.scope } }; }), ...d]); setAuView(t); toast(`Submitted ${rs.length} ${t === "provisions" ? "provision" : "rule"}${rs.length === 1 ? "" : "s"} for review. ${rs.length === 1 ? "It stays" : "They stay"} inactive until QA approves.`); }} />
+              : auView === "provisions" && auDetail && auRows.find((r) => r.id === auDetail) ? (() => { const row = auRows.find((r) => r.id === auDetail); const fresh = provRows(contracts, ruleOn).find((r) => r.id === row.id) || row; return <ProvisionDetail key={row.id} row={fresh} rows={auRows} contracts={contracts} toast={toast} onSetTermDates={setTermDates}
+                  statusOf={(r) => provStatus[r.id] || r.status} onStatus={(v) => { setProvStatus({ ...provStatus, [row.id]: v }); { const c0 = contracts.find((x) => x.id === fresh.cid); const t0 = c0 && c0.terms.find((x) => x.id === fresh.tid); if (t0 && t0.ruleKey) setRuleOn((p) => ({ ...p, [c0.id + ":" + t0.ruleKey]: v === "Active" })); } setProvNotes({ ...provNotes, [row.id]: [...(provNotes[row.id] || []), { who: "Lorenza Ramirez", ini: "LR", text: `${v === "Active" ? "activated" : "deactivated"} this provision. Recalculated claims on ${row.scope}`, when: "Just now" }] }); toast(`${row.id} is now ${v.toLowerCase()}. Claims on ${row.scope} were recalculated.`); }}
+                  notes={provNotes[row.id] || []} onNote={(n) => setProvNotes({ ...provNotes, [row.id]: [...(provNotes[row.id] || []), n] })} onNav={(id) => setAuDetail(id)}
+                  onEdit={() => { const r = seedFromRow(fresh, contracts); if (r) { setSeed({ rule: r, key: Date.now() }); setAuDetail(null); setAuView("new:provisions"); } }}
+                  onDryRun={() => { const r = seedFromRow(fresh, contracts); if (r) { setSeed({ rule: r, dry: true, key: Date.now() }); setAuDetail(null); setAuView("new:provisions"); } }} />; })()
+              : auView ? <RuleListPage key={auView} type={auView} contracts={contracts} toast={toast} onSetTermDates={setTermDates} statusMap={provStatus} ruleOn={ruleOn} hits={provHits} onApprove={approveDraft} onOpenRow={(id, rs) => { setAuRows(rs); setAuDetail(id); }} onNew={() => { setSeed(null); setAuView("new:" + auView); }} drafts={ruleDrafts.filter((d) => d.type === auView).map((d) => d.row)} /> : <AutomationsPage contracts={contracts} toast={toast} onOpenProvisions={() => setAuView("provisions")} onOpenType={(t) => setAuView(t)} />) : PD_PAGES.includes(page) ? (
               <div className="pd">
                 <PracticeNav page={page} onGo={(k) => { setPage(k); setOpenClaim(null); }} onInert={() => toast("Not part of this demo")} />
                 <section className="pd-main">
-                  {page === "contracts" ? <ContractsPage onEdit={editContract} contracts={contracts} ruleOn={ruleOn} setRuleOn={setRuleOn} createdTerms={createdTerms} setCreatedTerms={setCreatedTerms} onUpload={(m) => (m === "csv" ? setUpload("csv") : setAddModal(true))} drawerRow={drawerRow} setDrawerRow={setDrawerRow} openDoc={openDoc} toast={toast} claims={claims} ruleLog={ruleLog} setRuleLog={setRuleLog} />
-                    : page === "rvus" ? <RvuPage contracts={contracts} toast={toast} />
+                  {page === "contracts" ? <ContractsPage pendingReview={pendingReview} onResume={() => { setUploadStart({ items: pendingReview }); setPendingReview([]); setUpProg([]); setUpSettled(true); setUploadReady(true); setUpload("pdf"); }} onOpenProvisions={() => { setPage("automations"); setAuView("provisions"); }} onEdit={editContract} contracts={contracts} ruleOn={ruleOn} setRuleOn={setRuleOn} createdTerms={createdTerms} setCreatedTerms={setCreatedTerms} onUpload={(m) => (m === "csv" ? setUpload("csv") : setAddModal(true))} drawerRow={drawerRow} setDrawerRow={setDrawerRow} openDoc={openDoc} toast={toast} claims={claims} ruleLog={ruleLog} setRuleLog={setRuleLog} />
+                    : page === "rvus" ? <RvuPage contracts={contracts} toast={toast} rvu={rvu} setRvu={setRvu} />
                     : page === "fees" ? <FeeSchedulesPage contracts={contracts} rawContracts={rawContracts} schedules={schedules} onLoad={(h) => setFeeFlow({ hint: h })} />
                     : page === "hierarchy" ? <PayerHierarchyPage contracts={contracts} />
                     : page === "documents" ? <DocumentsPage contracts={contracts} openDoc={openDoc} onUpload={(m) => (m === "csv" ? setUpload("csv") : setAddModal(true))} />
@@ -4756,7 +6509,7 @@ h1{font-size:18px;font-weight:600;line-height:1.2;margin:0}.h2{font-size:18px;fo
 .rv-sec{display:flex;flex-direction:column;gap:8px}
 .rvc{border:1px solid var(--bs);border-radius:var(--r-extra);background:var(--base);flex:none}
 .rvc-h{display:flex;align-items:center;gap:8px;min-height:48px;padding:8px 12px 8px 8px}
-.rvc.open .rvc-h{border-bottom:1px solid var(--bs)}
+.rvc.open .rvc-h{border-bottom:0}.rvc.open .rvc-b{padding-top:0}
 .rvc-tg{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;padding:4px;border-radius:var(--r-soft);color:var(--fg1)}.rvc-tg:hover{background:var(--d5)}
 .rvc-b{padding:12px;display:flex;flex-direction:column;gap:12px}
 .rvtbl{border:1px solid var(--bs);border-radius:var(--r-soft);overflow:auto}
@@ -4777,6 +6530,12 @@ h1{font-size:18px;font-weight:600;line-height:1.2;margin:0}.h2{font-size:18px;fo
 .app .rvpg-n{min-width:28px;height:28px;border:0;border-radius:var(--r-full);background:transparent;color:var(--fg-accent);padding:0 4px}.app .rvpg-n.on{background:var(--accent-sub)}
 
 .rv-h{display:flex;align-items:center;gap:8px;min-height:32px}.rv-ht{font-size:15px;font-weight:600;color:var(--fg1)}.rv-file{max-width:45%}
+.rv-one{flex:none}.rv-ch .rv-file{max-width:55%}.rv-alerts{display:flex;flex-direction:column;gap:10px;padding:12px 16px 4px}.rv-alerts:empty{display:none}
+.cv{display:flex;flex-direction:column;gap:12px;scroll-margin-top:12px}.cv+.cv{margin-top:16px}.cv.on .rv-one{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.rv-alerts{display:flex;flex-direction:column;gap:10px;padding:12px 16px 4px}.rv-alerts:empty{display:none}
+.cv{display:flex;flex-direction:column;gap:12px;scroll-margin-top:12px}.cv+.cv{margin-top:16px}.cv.on .rv-one{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}.rv-ch{gap:10px}.rv-cn{font-size:18px;color:var(--fg1)}
+.rvs-h{display:flex;align-items:center;gap:8px;padding-right:16px}.app .pb-sh.rvs-tg{width:auto;flex:none}.pb-in.rvs-b{display:flex;flex-direction:column;gap:12px;padding:0 12px 16px 34px}
+.rv-one .rv-f{gap:2px;font-size:13px;font-weight:500;color:#454545;line-height:1.6}.rv-one .rv-in{border-color:rgba(0,0,0,.1);border-radius:6px}.rv-one .rv-in:hover{border-color:rgba(0,0,0,.25)}.rv-one .rv-in:focus{outline:0;border-color:#1132ee}
+.rv-one .pv-card{border:1px solid var(--bs);background:var(--base);border-radius:10px}
 .rv-card{border:1px solid var(--bs);border-radius:var(--r-extra);padding:16px;display:flex;flex-direction:column;gap:12px;background:var(--base)}
 .rv-f{display:flex;flex-direction:column;gap:4px;color:var(--fg3);font-size:12px}.rv-f.miss{color:#9a5a17}
 .rv-in{height:36px;border:1px solid var(--bs);border-radius:var(--r-soft);padding:0 10px;font:inherit;font-size:13px;color:var(--fg1);background:var(--base)}
@@ -4799,16 +6558,16 @@ h1{font-size:18px;font-weight:600;line-height:1.2;margin:0}.h2{font-size:18px;fo
 .pv2-eye{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fg3);font-weight:500}.pv2-dot{width:3px;height:3px;border-radius:50%;background:var(--fg3)}
 .pv2-name{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;color:var(--fg1);line-height:1.35}
 .pv2-act{display:flex;align-items:center;gap:2px;flex:none}.pv2-act .srcchip{margin-right:6px}
-.pv2-rule{display:grid;grid-template-columns:72px 1fr;row-gap:8px;column-gap:12px;align-items:baseline;padding:12px;border-radius:var(--r-soft);background:var(--solid2)}
-.pv2-k{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
-.pv2-k.if{color:#6b4fd0}.pv2-k.then{color:#2a7d4b}.pv2-k svg{position:relative;top:2px}
+.pv2-rule{display:grid;grid-template-columns:max-content 1fr;row-gap:8px;column-gap:12px;align-items:baseline;padding:12px;border-radius:var(--r-soft);background:var(--solid2)}
+.pv2-k{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.pv2-k.eff{color:var(--fg2)}.pv2-k.if{color:#6b4fd0}.pv2-k.then{color:#2a7d4b}.pv2-k svg{position:relative;top:2px}
 .pv2-v{color:var(--fg1);line-height:1.5}
-.pv2-math{border:1px solid var(--bs);border-radius:var(--r-soft);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
-.pv2-mh{font-size:12px;font-weight:600;color:var(--fg3);text-transform:uppercase;letter-spacing:.04em}
+.pv2-math{border:0;background:#f1f3fe;border-radius:var(--r-soft);padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.pv2-mh{font-size:13px;font-weight:600;color:var(--fg2)}
 .pv2-math .pv-lead{font-size:13px;color:var(--fg2)}
 .pv2-f{font-family:'Source Serif 4',Georgia,serif;font-size:17px;color:var(--fg1);display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;padding:6px 0}.pv2-f sup{font-size:.7em;margin-left:2px}
 .pv2-fl{color:var(--fg2)}.pv2-eq{color:var(--fg3)}
-.pv2-w{display:flex;flex-wrap:wrap;gap:6px}.pv2-var{display:inline-flex;gap:6px;align-items:baseline;background:var(--solid2);border-radius:var(--r-semi);padding:3px 8px;font-size:12px}
+.pv2-w{display:flex;flex-wrap:wrap;gap:6px}.pv2-var{display:inline-flex;gap:6px;align-items:baseline;background:var(--base);border-radius:var(--r-semi);padding:3px 8px;font-size:12px}
 .pv2-nomath{display:flex;align-items:center;gap:6px;color:var(--fg3);font-size:12px}
 .pv-card.focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .pv-ai{color:#5b6cf0}.pv-ai.on{background:var(--accent-sub);box-shadow:inset 0 0 0 1px var(--accent)}
@@ -4856,14 +6615,67 @@ h1{font-size:18px;font-weight:600;line-height:1.2;margin:0}.h2{font-size:18px;fo
 th:hover .colrs::after,.colrs:hover::after{opacity:1}.colrs:hover::after{background:var(--accent);width:2px;left:2px}
 body.colrs-drag,body.colrs-drag *{cursor:col-resize!important;user-select:none!important}
 .gtbl.rsz td,.gtbl.rsz th{overflow:hidden;text-overflow:ellipsis}.gtbl.rsz .ctwrap{min-width:0}
-.ctwrap{white-space:normal;line-height:1.4;min-width:85px}.rvu-meta{display:flex;align-items:flex-start;gap:8px;color:var(--fg2);font-size:12px;line-height:1.5;margin:0 0 8px}.rvu-meta svg{flex:none;margin-top:2px;color:var(--fg3)}
+.ctwrap{white-space:normal;line-height:1.4;min-width:85px}.rvu-ver{display:inline-flex;align-items:center;gap:8px;margin-left:8px}
+.rvu-meta{display:flex;align-items:flex-start;gap:8px;color:var(--fg2);font-size:12px;line-height:1.5;margin:0 0 8px}.rvu-meta svg{flex:none;margin-top:2px;color:var(--fg3)}
 .gtbl.rvut{min-width:0}.rvut td.rvu-desc{color:var(--fg1);white-space:normal;min-width:140px;line-height:1.4}
 .gtbl th:last-child>.colrs{right:0}
+.logo{display:flex;align-items:center;height:48px;padding:0;color:var(--fg1);flex:none}
+.snav-top{list-style:none;margin:0 0 6px;padding:0;display:flex;flex-direction:column;gap:2px}
+.shead.snav-ti{padding:0 8px;border-radius:var(--r-soft);height:30px}
+.shead.snav-ti:hover{background:var(--d5)}
+.shead.snav-ti.on{background:var(--accent-sub);color:var(--fg-accent)}
+.shead.snav-ti>span:not(.snav-badge){flex:1;min-width:0}
+.shead.snav-ti .snav-badge{flex:0 0 auto;min-width:20px;height:18px;padding:0 6px;border-radius:9px;background:#b3261e;color:#fff;font-size:11px;font-weight:600;display:inline-grid;place-items:center}
+.snav-sub{list-style:none;margin:-4px 0 8px 22px;padding:0 0 0 10px;border-left:1px solid var(--bs)}
+.snav-th{display:flex;align-items:center;gap:8px;width:100%;height:28px;padding:0 8px;border:0;border-radius:var(--r-soft);background:transparent;font:inherit;font-size:13px;color:var(--fg2);cursor:pointer;text-align:left}
+.snav-th:hover{background:var(--d5)}
+.snav-th.on{background:var(--accent-sub);color:var(--fg-accent)}
+.snav-th span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shell.navoff{grid-template-columns:60px minmax(0,1fr)}
+.rail{display:none}
+.navoff .rail{display:flex;flex-direction:column;align-items:center;min-height:0;padding:10px 0 10px}
+.rail-logo{flex:none;width:40px;height:40px;display:grid;place-items:center;border:0;background:transparent;border-radius:10px;color:var(--fg1);cursor:pointer;margin-bottom:6px}
+.rail-logo:hover{background:var(--d5)}
+.rail-scroll{flex:1;min-height:0;width:100%;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;align-items:center;scrollbar-width:none}
+.rail-scroll::-webkit-scrollbar{display:none}
+.rail ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;align-items:center;gap:2px}
+.rail-g{display:flex;flex-direction:column;align-items:center;gap:2px;width:100%}
+.rail-div{width:28px;height:1px;background:var(--bst);margin:12px 0 8px}
+.rail-gh{width:40px;height:30px;display:grid;place-items:center;color:var(--fg3);opacity:.7}
+.rail-i{position:relative;width:40px;height:40px;display:grid;place-items:center;border:0;border-radius:10px;background:transparent;color:var(--fg2);cursor:pointer;transition:background-color .12s,color .12s}
+.rail-i:hover{background:var(--d5);color:var(--fg1)}
+.rail-i.on{background:var(--accent-sub);color:var(--fg-accent)}
+.rail-i:focus-visible,.rail-logo:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.rail-dot{position:absolute;top:6px;right:5px;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 2px var(--tonal)}
+.rail-dot.peach{background:#DACBC9}.rail-dot.blue{background:#B9C1F3}
+.rail-badge{position:absolute;top:3px;right:1px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#b3261e;color:#fff;font-size:10px;font-weight:600;display:grid;place-items:center;box-shadow:0 0 0 2px var(--tonal)}
+.rail-foot{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding-top:8px}
+.rail-i.imp{background:var(--imp-bg);color:var(--fg1)}
+.rail-tip{position:fixed;left:62px;transform:translateY(-50%);white-space:nowrap;padding:4px 8px;border-radius:6px;background:#141414;color:#e5e5e5;font-size:12px;font-weight:500;pointer-events:none;z-index:60;box-shadow:0 4px 12px rgba(0,0,0,.18)}
+.navoff .sidecol{display:none}
+.gsearch{cursor:pointer;border:0;font:inherit}
+.aitab.icononly{padding:0 6px}
 .ctbl th.ctx,.ctbl td.ctx{width:22px;padding:0 0 0 2px}.gtbl.ctbl th.sel,.gtbl.ctbl td.sel{width:28px;min-width:28px;padding:0 4px}.ctbl .gcol{width:22px}
-.ctbl tr.ctrow{cursor:pointer}.ctbl tr.ctrow:hover td{background:var(--accent-sub-h)}.ctbl tr.ctrow.open td{background:var(--solid2);border-bottom:1px solid var(--bs)}
-.ctbl tr.ctdet>td{padding:12px 12px 16px 32px;background:var(--solid2);height:auto}
-.ctdet-b{display:flex;flex-direction:column;gap:8px}
+.ctbl tr.ctrow{cursor:pointer}.ctbl tr.ctrow:hover td{background:var(--accent-sub-h)}.ctbl tr.ctrow.open td{background:#f1f3fe;border-bottom:1px solid var(--bs)}
+.ctbl tr.ctdet>td{padding:12px 12px 16px 32px;background:#f1f3fe;height:auto}
+.ctdet-b{display:flex;flex-direction:column;gap:8px;width:0;min-width:100%}
 .ctdet-sum{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--fg1);padding:4px 0}
+.ctdet-top{display:flex;align-items:center}
+.ct-pend{display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:10px 12px;border-radius:10px;background:#fdf5e7;border:1px solid rgba(194,112,35,.3);font-size:13px;color:var(--fg1)}
+.app .ctdet-tg{border:0;background:transparent;padding:0;text-align:left;cursor:pointer;align-self:flex-start}
+.eff{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px}.eff-k{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--fg2);min-width:84px}
+.eff input[type=date]{height:30px;border:1px solid var(--bs);border-radius:6px;padding:0 8px;font:inherit;font-size:13px;color:var(--fg1);background:var(--base)}.eff input[type=date]:focus{outline:0;border-color:#1132ee}
+.eff.err input[type=date]{border-color:#b52b2b}.eff-e{color:#b52b2b;font-size:12px}
+.rl-effc{display:inline-flex;align-items:center;gap:2px}.rlt td.rl-eff{min-width:220px}.rl-effc .ecell{min-height:30px}
+.ctbl td.rowact-td,.ctnest td.rowact-td{position:relative}
+.ctnest tr:hover .rowact,.ctnest tr:focus-within .rowact{display:inline-flex}
+.rowact{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:none;align-items:center;gap:2px;padding:2px;border-radius:8px;background:var(--base);box-shadow:0 1px 4px rgba(0,0,0,.12);border:1px solid var(--bs);z-index:4}
+.ctrow:hover .rowact,.ctrow:focus-within .rowact,.rowact.on{display:inline-flex}
+.app .rowact-b{width:28px;height:28px;border:0;border-radius:6px;background:transparent;display:grid;place-items:center;padding:0;color:var(--fg2)}.app .rowact-b:hover{background:var(--accent-sub-h);color:var(--fg-accent)}
+.rowact-menu{position:absolute;right:0;top:calc(100% + 4px);min-width:200px;background:var(--base);border:1px solid var(--bs);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:4px 0;z-index:20}
+.app .rowact-menu button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;border:0;background:transparent;text-align:left;color:var(--fg1);white-space:nowrap}.app .rowact-menu button:hover{background:rgba(89,89,89,.05)}
+.bab.inline{position:static;transform:none;align-self:flex-start;margin-top:-2px}
+.ctnest tr.on td{background:var(--accent-sub-h)}.ctnest td,.ctnest th{padding-left:6px;padding-right:6px}.ctnest td.ctd-desc{white-space:normal;max-width:120px;line-height:1.35}.ctnest td.r.mono{white-space:nowrap}.ctnest th.sel,.ctnest td.sel{width:32px;padding:0 6px}.ctdet-h .dsbtn{font-weight:500}
 .ctdet-h{font-weight:600;color:var(--fg1);display:flex;align-items:center;gap:6px;margin-top:4px}
 .ctdet-t{border:1px solid var(--bs);border-radius:var(--r-soft);overflow:auto;background:var(--base)}
 .gtbl.ctnest{min-width:0;width:100%;table-layout:auto}.ctnest td,.ctnest th{white-space:normal}.ctnest td{background:var(--base);color:var(--fg2)}.ctnest td.ctdet-wrap{white-space:normal;color:var(--fg1)}
@@ -5016,6 +6828,260 @@ td.r .ecell{justify-content:flex-end}
 .subnav2{padding:12px;border-right:1px solid var(--bs);display:flex;flex-direction:column;gap:4px;align-self:stretch;width:208px;overflow:auto}
 .sn-h{height:28px;display:flex;align-items:center;font-size:15px;font-weight:500;color:var(--fg2)}
 .sn-group{display:flex;flex-direction:column}
+.rl-top{gap:10px}.rl-top .tabs{margin:0}.rl-sf{width:220px}
+.app .rl-sec{height:32px;padding:0 14px;gap:6px;border-color:var(--accent);color:var(--fg-accent)}
+.rl-bar{display:flex;align-items:center;padding:10px 16px}.app .rl-pill{height:32px;padding:0 14px;gap:6px}
+.rl-tw{margin:0 16px 16px}.gtbl.rlt{min-width:0}.rlt td{white-space:nowrap}.rl-row{cursor:pointer}.rl-row:hover td{background:var(--accent-sub-h)}
+.rlt th.rl-rad,.rlt td.rl-rad{width:28px;padding:0 4px}
+.rlt th.rl-prih{white-space:nowrap;min-width:96px;width:96px}
+.rl-pri{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--bs);border-radius:var(--r-full);padding:0 8px;height:24px;color:var(--fg2);font-family:'Geist Mono',monospace;font-size:12px}
+.rl-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--bs);border-radius:var(--r-full);padding:0 10px;height:26px;color:var(--fg1);max-width:190px;background:var(--base)}
+.rl-chip.ok{color:#2a7d4b}.rl-chip.ok svg{color:#2a7d4b}.rl-chip.calc{color:var(--fg1)}.rl-chip.calc svg{color:var(--fg-accent)}
+.rl-name{max-width:320px}.rl-name .ellip,.rl-sum .ellip{display:block;max-width:100%}.rl-sum{max-width:340px;color:var(--fg2)}
+.rl-more{font-size:12px;color:var(--fg3)}.rl-av{width:26px;height:26px;font-size:10px;background:#3f8f5a;color:#fff}
+.rl-empty{margin:24px 16px;padding:32px;border:1px dashed var(--bs);border-radius:var(--r-extra);text-align:center}
+.bc-btn{border:0;background:transparent;font:inherit;cursor:pointer;padding:2px 6px;margin:-2px -6px;border-radius:6px}.bc-btn:hover{color:var(--fg1)}
+.bc-cur.pill{background:var(--d5);border-radius:var(--r-soft);padding:0 8px}
+/* full-view builder (from bulk.jsx) */
+.canvas:has(> .bd){display:flex;flex-direction:column}
+.bd{flex:1;display:flex;flex-direction:column;min-height:0;background:var(--base);overflow:hidden;height:100%}
+.bd-top{flex:none;display:flex;align-items:center;gap:8px;border-bottom:1px solid rgba(0,0,0,.1)}
+.app .bd-title{margin:0;font-size:16px;font-weight:500}
+.bd-top.pn{height:auto;min-height:53px;gap:20px;padding:10px 16px;border-bottom:1px solid #e6e6e6}
+.app .pn-t{flex:0 1 auto;min-width:0;font-size:14px;font-weight:500;line-height:24px;color:#1a1a1a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pn-ctl{flex:none;display:flex;align-items:center;gap:8px}.pn-div{width:1px;height:20px;background:#e6e6e6}
+.pn-l{flex:1;min-width:0;display:flex;align-items:center;gap:8px}
+.bd-body{flex:1;min-height:0;display:grid}
+.bd-nav{position:relative;min-height:0;overflow:auto;padding:12px;border-right:1px solid rgba(0,0,0,.1);display:flex;flex-direction:column;gap:4px}
+.bd-rail{border-right:1px solid rgba(0,0,0,.1);display:flex;justify-content:center;padding-top:12px}
+.app .bd-rail-b{width:32px;height:32px;border:0;border-radius:8px;background:transparent;display:grid;place-items:center;padding:0;color:var(--fg2)}.app .bd-rail-b:hover{background:rgba(89,89,89,.06)}
+.bd-main{min-height:0;overflow:auto;padding:20px max(20px,calc((100% - 860px)/2));display:flex;flex-direction:column;gap:12px;background:var(--solid2)}
+.bd-card{flex:none;border:1px solid var(--bs);border-radius:12px;background:var(--base)}
+.bd-panel{position:relative;min-height:0;display:flex;flex-direction:column;border-left:1px solid rgba(0,0,0,.1);background:var(--base)}
+.bd-ph{flex:none;display:flex;align-items:center;gap:8px;height:48px;padding:0 12px;border-bottom:1px solid rgba(0,0,0,.08)}
+.bd-tl{flex:1;display:flex;gap:2px;flex-wrap:nowrap}
+.app .bd-t{height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--fg2);font-size:13px}
+.app .bd-t.on{background:var(--accent-sub);color:var(--fg-accent);font-weight:500}
+.bd-pad{flex:1;min-height:0;overflow:auto;padding:16px}
+.pbrs{position:absolute;top:0;bottom:0;width:8px;z-index:5;cursor:col-resize}.pbrs-right{right:-4px}.pbrs-left{left:-4px}
+.pbrs::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:transparent;transition:background .12s}
+.pbrs:hover::after,.pbrs:focus-visible::after{background:var(--accent)}.pbrs:focus-visible{outline:0}
+.fxg{display:grid;grid-template-columns:1fr 1fr;gap:12px 12px}
+.dsf{display:flex;flex-direction:column;gap:2px;min-width:0}.dsf.wide{grid-column:1 / -1}
+.dsf-l{font-size:13px;font-weight:500;line-height:1.6;color:#454545}.dsf-req{color:#b52b2b}
+.dsf-box{position:relative;display:flex;align-items:center;gap:8px;min-height:36px;padding:0 10px;background:#fff;border:1px solid rgba(0,0,0,.1);border-radius:6px;transition:border-color .12s}
+.dsf-box:hover{border-color:rgba(0,0,0,.25)}.dsf-box:focus-within{border-color:#1132ee}
+.dsf.err .dsf-box{border-color:#b52b2b}.dsf.dis .dsf-box{background:rgba(89,89,89,.1);border-color:rgba(0,0,0,.1)}
+.dsf-box input,.dsf-box select,.dsf-box textarea{flex:1;min-width:0;width:100%;border:0;outline:0;background:transparent;padding:0;font:inherit;font-size:13px;line-height:1.6;color:var(--fg1);appearance:none;-webkit-appearance:none}
+.app .dsf-box input:focus-visible,.app .dsf-box select:focus-visible,.app .dsf-box textarea:focus-visible{outline:0}
+.dsf.dis .dsf-box input,.dsf.dis .dsf-box select{color:rgba(0,0,0,.45)}
+.dsf-box.area{align-items:stretch;padding:6px 8px}.dsf-box.area textarea{resize:vertical;min-height:44px}
+.dsf-ic{flex:none;color:#454545;pointer-events:none}.dsf-box select{cursor:pointer;padding-right:22px}.dsf-box:has(select) .dsf-ic{position:absolute;right:8px}
+.dsf-h{font-size:12px;line-height:1.4;color:#737373}.dsf.err .dsf-h{color:#b52b2b}
+.app .dsbtn{display:inline-flex;align-items:center;justify-content:center;gap:4px;border:1px solid transparent;border-radius:100px;font:inherit;font-size:13px;font-weight:500;line-height:1.6;white-space:nowrap;cursor:pointer}
+.app .dsbtn.s{height:28px;padding:0 14px}.app .dsbtn.m{height:36px;padding:0 16px}
+.app .dsbtn.s.tertiary,.app .dsbtn.s.destructive-tertiary{padding:0 12px}
+.app .dsbtn.primary{background:#1132ee;color:#fff}.app .dsbtn.primary:hover:not(:disabled){background:#0d28bf}
+.app .dsbtn.secondary{background:transparent;border-color:#1132ee;color:#1132ee}.app .dsbtn.secondary:hover:not(:disabled){background:rgba(17,50,238,.05)}
+.app .dsbtn.tertiary{background:transparent;color:#1132ee}.app .dsbtn.tertiary:hover:not(:disabled){background:rgba(17,50,238,.05)}
+.app .dsbtn.destructive-tertiary{background:transparent;color:#b52b2b}.app .dsbtn.destructive-tertiary:hover:not(:disabled){background:rgba(181,43,43,.05)}
+.app .dsbtn.neutral{background:#fff;border-color:rgba(0,0,0,.1);color:#1f1f1f}
+.app .dsbtn:disabled{background:rgba(89,89,89,.1);border-color:transparent;color:rgba(0,0,0,.4);cursor:not-allowed}
+.app .dsbtn:focus-visible{outline:2px solid #1132ee;outline-offset:2px}
+.rot{transform:rotate(90deg);transition:transform .12s}
+.pb-nh{display:flex;align-items:center;gap:8px;padding:2px 4px 8px 8px;font-size:15px}
+.pb-sel{padding:8px;border-bottom:1px solid var(--bs);margin-bottom:6px}.pb-sel label{cursor:pointer}.pb-sel p{margin:6px 0 2px}
+.app .pb-ng{display:flex;align-items:center;gap:8px;width:100%;padding:8px;border:0;border-radius:8px;background:var(--solid2);text-align:left}
+.pb-ng-t{display:flex;flex-direction:column;line-height:1.35}
+.pb-sub{margin:0 8px 8px}
+.cdoc.editing{display:flex;flex-direction:column;min-height:0}.cdoc-tabs{flex:none;display:flex;align-items:center;gap:8px;height:48px;padding:0 10px;border-bottom:1px solid var(--bs);background:var(--base)}
+.pe{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--base)}.pe-b{flex:1;min-height:0;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+.pe-h{font-size:14px;font-weight:600;color:var(--fg1);margin-top:6px}.pe-cr{display:grid;grid-template-columns:1fr 1fr 1fr 28px;gap:8px;align-items:end}.pe-cr>.icon{margin-bottom:6px}.app .pe-add{align-self:flex-start}
+.pe-f{flex:none;display:flex;align-items:center;gap:8px;padding:10px 16px;border-top:1px solid var(--bs)}
+.pb-nav{transition:none}.pb-nav .pb-ni-t b{display:block}
+.dr{display:flex;flex-direction:column;gap:12px}.dr-src{align-self:flex-start}
+.pb{position:relative}
+.pb-body.anim{transition:grid-template-columns .38s cubic-bezier(.4,0,.2,1)}
+.pb-body.anim>.pb-nav,.pb-body.anim>.pb-main,.pb-body.anim>.bd-rail{overflow:hidden;transition:opacity .28s ease,transform .38s cubic-bezier(.4,0,.2,1)}
+.pb-body.folded>.pb-nav,.pb-body.folded>.pb-main,.pb-body.folded>.bd-rail{opacity:0;transform:translateX(-32px)}
+@keyframes drsIn{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.pb-body.anim,.pb-body.anim>*{transition:none}.drs{animation:none}}
+.dr-rp{margin:0 0 4px}
+.dr-rad{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}.dr-rad legend{margin-bottom:4px}
+.dr-ro{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--bs);border-radius:8px;cursor:pointer;background:var(--base)}.dr-ro.on{border-color:var(--accent);background:var(--accent-sub-h)}.dr-ro input{margin-top:3px}
+.dr-rt{display:flex;flex-direction:column;gap:2px;min-width:0}.dr-own{font-weight:400;color:var(--fg2)}
+.bd-ph[hidden]{display:none}
+.drv-verdict{font-size:12px;font-weight:600;border-radius:var(--r-full);padding:2px 10px}.drv-verdict.bad{background:#fbe9e7;color:#b52b2b}.drv-verdict.ok{background:#e6f4ea;color:#2a7d4b}.drv-verdict.over{background:#fdf5e7;color:#9a5a17}
+.drv-order{margin:12px 14px 0;padding:10px 12px;border-radius:8px;background:#f1f3fe;font-size:13px;color:var(--fg1);line-height:1.5}
+.drs{animation:drsIn .32s cubic-bezier(.2,0,0,1);display:grid;grid-template-columns:260px minmax(360px,1.1fr) minmax(0,1.15fr);height:100%;min-height:0;margin:-16px}
+.drs-c{min-height:0;display:flex;flex-direction:column;overflow:auto;border-right:1px solid var(--bs)}.drs-c:last-child{border-right:0}
+.drs-l{padding:16px;overflow:auto}
+.drs .drv-pdf{padding:12px}.drs .eob{padding:16px 14px;font-size:10.5px}.drs .eob-payer{font-size:13px}.drs .eob-t{font-size:11.5px}.drs .eob-meta{grid-template-columns:1fr;gap:3px}.drs .eob-meta span{min-width:86px}.drs .eob-t2 th,.drs .eob-t2 td{padding:3px}.drs .eob-t2 th{white-space:normal;vertical-align:bottom}.drs .eob-code{display:block}.drs .eob{font-size:10px}.drs-eob{background:#f4f4f5}.drs-calc .drv-ph .dsbtn{margin-left:auto}
+.pb-panel .bd-pad:has(> .drs){padding:16px;overflow:hidden}
+.drv{position:absolute;inset:0;z-index:40;background:var(--base);display:flex;flex-direction:column;min-height:0}
+.drv-top{flex:none;display:flex;align-items:center;gap:12px;min-height:53px;padding:8px 16px;border-bottom:1px solid #e6e6e6}
+.drv-t,.drv-lt{margin:0;font-size:15px;font-weight:600;color:var(--fg1)}.drv-t{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drv-sum{flex:none;display:flex;flex-wrap:wrap;gap:4px 6px;align-items:baseline;padding:10px 16px;font-size:13px;color:var(--fg1)}.drv .drv-sum{border-bottom:1px solid var(--bs)}
+.drv-sum.bad{background:#fdf1ef}.drv-sum.ok{background:#eef7f1}.dr .drv-sum{border-radius:10px;flex-direction:column;align-items:flex-start;gap:4px;padding:12px}
+.drv-body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(360px,44%) minmax(0,1fr)}
+.drv-l{position:relative;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--bs);background:#f4f4f5}
+.drv-r{min-height:0;display:flex;flex-direction:column;overflow:auto}
+.drv-ph{flex:none;display:flex;align-items:center;gap:8px;height:44px;padding:0 14px;border-bottom:1px solid var(--bs);background:var(--base)}
+.drv-pdf{flex:1;min-height:0;overflow:auto;padding:20px}
+.eob{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.12);padding:24px 22px;font-size:11.5px;color:#222;font-family:Georgia,'Times New Roman',serif;max-width:720px;margin:0 auto}
+.eob-h{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #222;padding-bottom:10px;margin-bottom:12px}.eob-payer{font-size:15px;font-weight:700}.eob-t{text-align:right;font-weight:700;font-size:13px}
+.eob-meta{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;margin-bottom:14px}.eob-meta div{display:flex;gap:8px}.eob-meta span{color:#666;min-width:92px}
+.eob-t2{width:100%;border-collapse:collapse}.eob-t2 th{text-align:left;border-bottom:1px solid #222;padding:4px 4px;font-weight:700}.eob-t2 td{padding:4px;border-bottom:1px solid #ddd;white-space:nowrap}.eob-t2 .r{text-align:right}.eob-t2 tfoot td{font-weight:700;border-top:1px solid #222;border-bottom:0}
+.eob-legend{margin-top:12px;color:#444}.eob-code{color:#666;font-size:.9em}
+.xl{display:flex;flex-direction:column;min-height:0;font-family:'Geist',sans-serif}
+.xl-fx{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-bottom:1px solid #d9d9d9;background:#fff;font-size:12px}
+.xl-ref{min-width:36px;padding:2px 6px;border:1px solid #d9d9d9;border-radius:3px;text-align:center;font-family:'Geist Mono',monospace}.xl-fxi{font-style:italic;color:#777}.xl-fxt{color:var(--fg1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.xl-wrap{overflow:auto}
+.xl-t{border-collapse:collapse;font-size:12px;font-family:'Geist Mono',monospace;min-width:100%}
+.xl-t th,.xl-t td{border:1px solid #e1e1e1;padding:4px 8px;height:26px;white-space:nowrap;cursor:cell}
+.xl-t th{background:#f3f3f3;color:#555;font-weight:500;text-align:center;font-family:'Geist',sans-serif}.xl-t th.on{background:#dfe7fd;color:#1132ee}
+.xl-c0{background:#f3f3f3;color:#777;text-align:center;width:34px;font-family:'Geist',sans-serif}
+.xl-t td.r{text-align:right}.xl-t td.on{background:#f3f6ff}
+.xl-h{background:#fafafa;font-family:'Geist',sans-serif;font-weight:600;color:var(--fg1);max-width:170px;overflow:hidden;text-overflow:ellipsis}.xl-h.skip{color:var(--fg3);font-weight:400}.xl-h.new{color:#1132ee}
+.xl-tot td{font-weight:700;background:#fbfbfb}
+.drv-notes{display:flex;flex-direction:column;gap:6px;padding:14px}
+.drv-n{display:grid;grid-template-columns:110px 1fr;column-gap:10px;row-gap:2px;padding:8px 10px;border-radius:8px;background:var(--solid2)}.drv-n .muted{grid-column:2}.drv-n.skip{opacity:.6}.drv-n.new{background:var(--accent-sub-h);box-shadow:inset 0 0 0 1px var(--accent)}
+.drv-nk{font-size:12px;color:var(--fg3)}.dr-scope{flex:none}.dr-p{margin:0;color:var(--fg2);line-height:1.5}
+.app .dr-run{align-self:flex-start}
+.cp{position:relative}.cp-box{cursor:text;min-height:36px;flex-wrap:wrap;padding:4px 30px 4px 6px}.cp-box.on{border-color:#1132ee}
+.cp-chips{display:flex;flex-wrap:wrap;gap:4px;flex:1;min-width:0;align-items:center}.cp-chips input{flex:1;min-width:90px;height:26px}
+.cp-chip{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 4px 0 8px;border-radius:6px;background:var(--solid2);font-size:12px;color:var(--fg1)}
+.app .cp-chip button{border:0;background:transparent;padding:0;display:grid;place-items:center;color:var(--fg2)}
+.cp-menu{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:20;max-height:260px;overflow:auto;background:var(--base);border:1px solid var(--bs);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:4px 0}
+.cp-opt{display:flex;align-items:flex-start;gap:10px;padding:8px 12px;cursor:pointer}.cp-opt:hover{background:rgba(89,89,89,.05)}.cp-opt.on{background:var(--accent-sub-h)}.cp-opt input{margin-top:3px}.cp-opt>span{display:flex;flex-direction:column}
+.dr-stale{display:flex;align-items:center;gap:6px;font-size:12px;color:#9a5a17}
+.dr-res{display:flex;flex-direction:column;gap:10px;padding-top:6px;border-top:1px solid var(--bs)}.dr-sum{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.dr-card{border-radius:10px;background:var(--solid2);padding:12px;display:flex;flex-direction:column;gap:8px}
+.dr-ch{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dr-st{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border-radius:var(--r-full);font-size:12px;font-weight:500}.dr-st.ok{background:#e6f4ea;color:#2a7d4b}.dr-st.no{background:#fbe9e7;color:#b52b2b}
+.dr-k{font-size:12px;font-weight:600;color:var(--fg3);letter-spacing:.03em;text-transform:uppercase}
+.dr-conds{display:flex;flex-direction:column;gap:6px}.dr-cond{display:flex;flex-direction:column;gap:2px}
+.dr-pill{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;border:1px solid var(--bs);border-radius:var(--r-full);background:var(--base);padding:2px 10px;font-size:12px;color:var(--fg1)}.dr-pill.ok svg{color:#2a7d4b}.dr-pill.no svg{color:#b52b2b}.dr-op{color:var(--fg3)}
+.dr-chg{display:flex;flex-direction:column;gap:4px;background:var(--base);border-radius:8px;padding:10px}.dr-amt{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dr-none{background:var(--base);border-radius:8px;padding:10px;text-align:center;color:var(--fg2);font-size:13px}
+.cr-tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:thin}
+.app .cr-tab{flex:none;display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border:1px solid var(--bs);border-radius:var(--r-full);background:var(--base);color:var(--fg2);font-size:12px}
+.app .cr-tab.on{border-color:var(--accent);background:var(--accent-sub-h);color:var(--fg1)}.cr-id{font-family:'Geist Mono',monospace;color:var(--fg1)}.cr-pt{color:var(--fg3)}
+.cr-dot{width:8px;height:8px;border-radius:50%;background:var(--bst)}.cr-dot.ok{background:#2a9953}
+.cr-res{display:flex;flex-direction:column;gap:8px}.cr-meta{font-size:12px;color:var(--fg3)}
+.cr-total{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;padding:12px 14px;border-radius:10px;background:#f1f3fe}
+.cr-k{font-size:12px;color:var(--fg2)}.cr-big{font-size:22px;font-weight:600;color:var(--fg1);line-height:1.2}.cr-billed{text-align:right;color:var(--fg1)}
+.tl{list-style:none;margin:4px 0 0;padding:0;position:relative}
+.tl-row{position:relative;display:flex;gap:12px;padding:0 0 12px}
+.tl-row::before{content:"";position:absolute;left:11px;top:24px;bottom:0;width:2px;background:var(--bs)}.tl-row:last-child::before{display:none}
+.tl-node{flex:none;position:relative;z-index:1;width:24px;height:24px;border-radius:50%;border:2px solid var(--bs);background:var(--base);display:grid;place-items:center;font-size:11px;font-weight:600;color:var(--fg2);font-family:'Geist Mono',monospace}
+.tl-row.on .tl-node{border-color:#2a9953;color:#2a7d4b}.tl-row.new .tl-node{border-color:var(--accent);background:var(--accent);color:#fff}.tl-start .tl-node{width:12px;height:12px;margin:6px;border-width:2px}
+.tl-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.tl-row.new .tl-main{background:var(--accent-sub-h);border-radius:8px;padding:4px 8px 8px;margin:-4px 0 0 -4px}
+.app .tl-h{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;padding:2px 0;text-align:left;color:var(--fg1);min-height:24px}
+.tl-name{flex:1;min-width:0;display:flex;align-items:center;gap:6px;font-weight:500}.tl-name .ellip{min-width:0}
+.tl-amt{flex:none;font-family:'Geist Mono',monospace;font-size:13px;color:var(--fg1)}
+.tl-row.skip .tl-name,.tl-row.skip .tl-sub{opacity:.6}
+.tl-sub{display:flex;align-items:center;gap:8px;font-size:12px}.tl-st{font-weight:500;color:var(--fg2)}.tl-st.ok{color:#2a7d4b}
+.tl-pad{flex:none;width:16px}.tl-start .tl-h{display:flex;align-items:center;gap:8px;min-height:24px}
+.tl-d{display:flex;flex-direction:column;gap:6px;padding-top:6px}.tl-how{font-size:12px;color:var(--fg2)}
+.ch-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.ch-row{border-radius:10px;background:var(--solid2);padding:2px 4px 6px}.ch-row.new{box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-sub-h)}
+.app .ch-h{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;padding:6px 6px 2px;text-align:left;color:var(--fg1)}
+.ch-pri{flex:none;min-width:22px;height:20px;border-radius:var(--r-full);border:1px solid var(--bs);background:var(--base);display:grid;place-items:center;font-size:11px;font-family:'Geist Mono',monospace;color:var(--fg2)}
+.ch-name{flex:1;min-width:0;display:flex;align-items:center;gap:6px}.ch-name .ellip{min-width:0}
+.ch-tag{flex:none;font-size:11px;font-weight:500;color:var(--fg-accent);background:var(--base);border-radius:var(--r-full);padding:1px 8px}
+.ch-st{flex:none;font-size:12px;border-radius:var(--r-full);padding:2px 10px;background:var(--base);color:var(--fg2);border:1px solid var(--bs)}.ch-st.on{background:#e6f4ea;color:#2a7d4b;border-color:transparent}
+.ch-car{flex:none;color:var(--fg3);transition:transform .12s}.ch-car.up{transform:rotate(180deg)}
+.ch-amt{display:flex;align-items:center;gap:6px;padding:0 8px 0 36px;font-size:13px}
+.ch-d{display:flex;flex-direction:column;gap:6px;padding:6px 8px 4px 36px}.ch-v{max-width:160px}
+.ch-final{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:#f1f3fe}.ch-final .b{font-size:16px}
+.popwrap{position:relative;flex:none}.menu.sj-menu{position:absolute;top:34px;right:0;left:auto;min-width:280px;padding:6px 0;border-radius:8px;z-index:30;background:var(--base);border:1px solid var(--bs);box-shadow:0 2px 16px rgba(0,0,0,.12)}
+.app .dsbtn.sj{padding-right:10px}.sj-caret{width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid currentColor;margin-left:2px}
+.app .sj-i{display:flex;align-items:flex-start;gap:14px;width:100%;padding:10px 18px;border:0;background:transparent;text-align:left;cursor:pointer}.app .sj-i:hover:not(:disabled){background:rgba(89,89,89,.05)}.app .sj-i.on{background:rgba(17,50,238,.1)}.sj-i:disabled{cursor:default;opacity:.5}
+.sj-n{flex:none;width:18px;height:18px;margin-top:3px;border:1.5px solid #1a1a1a;border-radius:3px;display:grid;place-items:center;font-size:11px;font-weight:700;color:#1a1a1a}.sj-n.on{background:#1132ee;border-color:#1132ee;color:#fff}
+.sj-tx{display:flex;flex-direction:column;gap:2px;font-size:14px;color:#1a1a1a}.sj-st{font-size:13px;color:#737373}
+.pb-rv-h{display:flex;flex-direction:column;gap:2px}.pb-rv-t{margin:0;font-size:18px;font-weight:600;color:var(--fg1)}
+.pb-rv{cursor:pointer}.pb-rv-name{font-size:16px;font-weight:500;color:var(--fg1)}.pb-rv-in{padding:14px 20px 18px}
+.pb-dl{display:grid;grid-template-columns:96px 1fr;gap:6px 12px;margin:0 0 14px}.pb-dl dt{color:var(--fg3)}.pb-dl dd{margin:0;color:var(--fg1)}
+.pb-rv-k{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--fg3);margin:4px 0 8px;padding-top:12px;border-top:1px solid var(--bs)}
+.pb-terms{margin:0 0 8px}.rl-chip.req{color:#1132ee}.rl-chip.req svg{color:#1132ee}.rl-chip.off{color:var(--fg1)}.rl-chip.off svg{color:#c43c3c}
+.pb-panel .pv-card{border:0;padding:0;background:transparent}
+.bd-card.pb-card.act{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.pb-rrail{border-right:0;border-left:1px solid rgba(0,0,0,.1)}
+.pb-ni{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:8px;cursor:pointer}
+.pb-ni:hover{background:rgba(89,89,89,.05)}.pb-ni.on{background:var(--accent-sub)}
+.app .pb-ni-t{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;border:0;background:transparent;padding:0;text-align:left;color:var(--fg1)}
+.pb-ni-t b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pb-ni-e{font-size:12px;color:#b52b2b;line-height:1.4}
+.pb-nav{padding-bottom:0}.pb-foot{margin:auto -12px 0}.app .pb-add{color:var(--fg-accent)}
+.pb-eyebrow{font-size:12px;letter-spacing:.04em;color:var(--fg3);font-weight:500}
+.pb-ch{display:flex;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid var(--bs);flex-wrap:wrap}
+.pb-title{flex:1 1 220px;min-width:160px;border:0;outline:0;font:inherit;font-size:18px;color:var(--fg1);background:transparent;padding:4px 0}.pb-title::placeholder{color:var(--fg3)}
+.pb-sec{border-bottom:1px solid rgba(0,0,0,.06)}.pb-sec:last-child{border-bottom:0}
+.app .pb-sh{display:flex;align-items:center;gap:8px;width:100%;height:46px;padding:0 16px 0 10px;border:0;background:transparent;font-size:15px;font-weight:500;color:var(--fg1);text-align:left}
+.pb-in{padding:0 20px 18px 34px}
+.fxg.pb-g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.pb-cond{display:flex;flex-direction:column;gap:10px}
+.pb-if{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:8px;background:var(--accent-sub-h);color:var(--fg1)}.pb-if .seg{margin:0}
+.pb-crow{display:grid;grid-template-columns:18px 1fr 1fr 1fr 32px;gap:10px;align-items:end}.pb-crow>svg,.pb-crow>.icon{margin-bottom:8px}
+.pb-json{margin:0;font:12px/1.55 'Geist Mono',ui-monospace,monospace;white-space:pre-wrap;background:#fafafa;border:1px solid var(--bs);border-radius:8px;padding:12px;color:var(--fg1)}
+.pb-test{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.pdt{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--base)}
+.pdt-top{flex:none;display:flex;align-items:center;gap:8px;height:52px;padding:0 12px 0 18px;border-bottom:1px solid var(--bs)}.pdt-id{font-size:16px;font-weight:500;color:var(--fg1)}
+.pdt-body{flex:1;min-height:0;display:grid}
+.pdt-ctl,.pdt-props{min-height:0;overflow:auto;display:flex;flex-direction:column}.pdt-ctl{border-right:1px solid var(--bs)}.pdt-props{border-left:1px solid var(--bs)}
+.pdt-ph{flex:none;display:flex;align-items:center;gap:8px;height:52px;padding:0 12px 0 18px;border-bottom:1px solid var(--bs);font-size:15px}
+.pdt-tabs{padding:12px 12px 8px;flex:none;border-bottom:1px solid var(--bs)}
+.pdt-nav{display:flex;flex-direction:column;gap:2px;padding:10px}.pdt-hint{margin:2px 6px 8px}
+.app .pdt-ni{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border:0;border-radius:8px;background:transparent;text-align:left;color:var(--fg1)}.app .pdt-ni:hover{background:rgba(89,89,89,.05)}.app .pdt-ni.on{background:var(--accent-sub);color:var(--fg-accent)}.pdt-ni svg{color:var(--fg2)}
+.pdt-main{min-height:0;display:flex;flex-direction:column}.pdt-main .pdt-ph .dsbtn{margin-left:4px}
+.pdt-scroll{flex:1;min-height:0;overflow:auto}.pdt-in{max-width:820px;margin:0 auto;padding:22px 24px 40px;display:flex;flex-direction:column;gap:4px}
+.pdt-t{margin:0 0 8px;font-size:18px;font-weight:600;color:var(--fg1)}
+.pdt-sec{scroll-margin-top:12px}.app .pdt-sh{display:flex;align-items:center;gap:8px;height:42px;border:0;background:transparent;padding:0;font-size:16px;color:var(--fg1)}
+.pdt-sb{display:flex;flex-direction:column;gap:12px;padding:4px 0 16px 24px}
+.st-blk{background:var(--solid2);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.st-hd{display:flex;align-items:center;gap:8px}
+.st-chip{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;padding:4px 12px;border-radius:var(--r-full);background:#ecebfb;color:var(--fg1);font-size:13px}.st-chip svg{color:#5b6cf0}
+.st-chip.trig{background:#fdf0e1}.st-chip.trig svg{color:#d98a2b}
+.st-tx{color:var(--fg1);line-height:1.5}
+.app .st-doc{width:32px;height:32px;border-radius:50%;border:1px solid var(--bs);background:var(--base);display:grid;place-items:center;padding:0;color:var(--fg1)}
+.st-pe{background:#f1f3fe;border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:4px}.st-pek{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--fg-accent)}.st-pet{color:var(--fg1);font-size:15px;line-height:1.5;padding-left:20px}
+.st-all{display:flex;align-items:center;gap:10px}.st-allk{padding:3px 12px;border-radius:var(--r-full);background:#ecebfb;font-size:12px;font-weight:500;color:var(--fg1)}
+.st-pills{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding-left:14px;border-left:1px solid var(--bs);margin-left:18px}
+.st-pill{display:inline-flex;align-items:center;gap:0;max-width:100%;border:1px solid var(--bs);border-radius:var(--r-full);background:var(--base);font-size:13px;color:var(--fg1);overflow:hidden}
+.st-pill>svg{margin:0 6px 0 10px;flex:none;color:var(--fg2)}.st-pill>span{padding:5px 10px 5px 0}.st-op{border-left:1px solid var(--bs);padding-left:10px !important;color:var(--fg2)}.st-v{border-left:1px solid var(--bs);padding-left:10px !important}
+.app .pv2-src{border:0;background:transparent;padding:0;font:inherit;color:inherit;text-align:left;cursor:pointer}.app .pv2-src:hover{color:var(--fg-accent);text-decoration:underline;text-underline-offset:3px}
+.pdt-desc{margin:0;background:var(--solid2);border-radius:10px;padding:16px 18px;display:flex;flex-direction:column}.pdt-desc dt{color:var(--fg3);font-size:13px}.pdt-desc dd{margin:6px 0 0;color:var(--fg1);font-size:15px;line-height:1.55}.pdt-desc dd+dt{margin-top:18px}
+.pdt-dl{display:grid;grid-template-columns:180px 1fr;gap:8px 16px;margin:0}.pdt-dl dt{color:var(--fg3)}.pdt-dl dd{margin:0;color:var(--fg1)}
+.pdt-if{align-self:stretch}.pdt-if b{font-size:12px;background:var(--base);border-radius:var(--r-full);padding:2px 10px;color:var(--fg-accent)}
+.pdt-conds{display:flex;flex-wrap:wrap;gap:6px}
+.pdt-act{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:14px}.pdt-act li{display:flex;align-items:center;gap:10px;color:var(--fg1)}
+.pdt-av{width:24px;height:24px;font-size:10px}.pdt-tog{flex:none;width:22px;height:12px;border-radius:6px;border:1.5px solid var(--fg3);position:relative;margin:0 1px}.pdt-tog::after{content:"";position:absolute;right:2px;top:2px;width:5px;height:5px;border-radius:50%;background:var(--fg3)}
+.pdt-cm{display:flex;align-items:flex-end;gap:8px;border:1px solid var(--bs);border-radius:10px;padding:10px 10px 8px 14px;margin-top:6px}.pdt-cm textarea{flex:1;border:0;outline:0;resize:none;font:inherit;color:var(--fg1);background:transparent}
+.pdt-pl{display:flex;flex-direction:column;gap:4px;margin:0;padding:16px 18px}.pdt-pl dt,.pdt-last dt{color:var(--fg3);font-size:13px;margin-top:10px}.pdt-pl dd,.pdt-last dd{margin:4px 0 0;color:var(--fg1)}
+.pdt-last{border-top:1px solid var(--bs);margin:4px 18px 18px;padding-top:6px}
+.pdt-st{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px 0 10px;border:1px solid var(--bs);border-radius:var(--r-full);color:var(--fg1)}.pdt-st.on svg:first-child{color:#2a7d4b}.pdt-st select{border:0;background:transparent;font:inherit;appearance:none;-webkit-appearance:none;padding:0 2px;cursor:pointer}
+.trc{border:1px solid var(--bs);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;margin:10px 0}.trc-r{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.trc-r.off{opacity:.55}.trc-t{border-top:1px solid var(--bs);padding-top:6px;font-weight:600}.trc .ch-pri{display:inline-grid;vertical-align:middle;margin-right:4px}.trc-r>span:first-child{min-width:0}
+.au{display:flex;flex-direction:column;min-height:100%}
+.au-top{display:flex;align-items:center;gap:12px;padding:0 12px 0 16px;border-bottom:1px solid var(--bs);height:48px;flex:none;position:sticky;top:0;background:var(--base);z-index:3}
+.au-tabs{display:flex;gap:8px;align-self:stretch}
+.au-tabs button{position:relative;border:0;background:transparent;padding:0 8px;font-size:14px;font-weight:500;color:var(--fg2)}
+.au-tabs button.on{color:var(--fg-accent)}.au-tabs button.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--accent);border-radius:2px}
+.app .au-new{height:32px;padding:0 16px;gap:6px}
+.au-body{padding:16px;display:flex;flex-direction:column;gap:20px}
+.au-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.au-kpi{border:1px solid var(--bs);border-radius:var(--r-extra);padding:20px 20px 24px;min-height:104px;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.au-kn{display:flex;align-items:baseline;gap:8px}.au-num{font-size:36px;line-height:1;color:var(--fg1);font-weight:400}.au-kl{font-size:14px;color:var(--fg1)}
+.au-wait{display:inline-flex;align-items:center;gap:6px;background:#fbe9e7;color:var(--fg1);border-radius:var(--r-full);padding:3px 10px;font-size:12px}
+.au-sec{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--bs);padding-top:12px}
+.au-h{display:flex;align-items:center;gap:8px;border:0;background:transparent;padding:4px 0;font-size:18px;font-weight:500;color:var(--fg1);text-align:left;align-self:flex-start}.au-h:hover{color:var(--fg-accent)}
+.au-hn{font-size:13px;font-weight:400;color:var(--fg3)}.au-cs{font-size:12px;color:var(--fg3);margin-top:2px}
+.au-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.au-card{display:flex;flex-direction:column;align-items:flex-start;gap:6px;text-align:left;border:1px solid var(--bs);border-radius:var(--r-extra);background:var(--base);padding:16px;min-height:96px}
+.au-card:hover{border-color:var(--bst);background:var(--solid2)}
+.au-ic{color:var(--fg-accent);margin-bottom:6px}.au-ct{font-size:14px;color:var(--fg1);display:flex;align-items:center;gap:8px}.au-cd{color:var(--fg2);line-height:1.5}
+.sn-sec{display:flex;flex-direction:column;gap:2px}.sn-div{height:1px;background:var(--bs);margin:12px 0}
+.sn-gh2{color:var(--fg2)}.sn-gh2 .flip{transform:rotate(180deg)}.sn-body .sn-list{padding-bottom:6px}
 .sn-gh{display:flex;align-items:center;gap:6px;height:28px;border:0;background:transparent;padding:0;font-weight:500;color:var(--fg2);width:100%;text-align:left}
 .sn-gh span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.sn-gh svg{flex:none}.sn-gh svg:last-child{margin-left:2px}.flipc2{transform:rotate(180deg)}
 .sn-body{display:flex}
@@ -5094,7 +7160,7 @@ td.r .ecell{justify-content:flex-end}
 .bb-n{font-weight:500;margin-right:6px;white-space:nowrap}
 .bb-btn{height:30px;padding:0 14px;border-radius:var(--r-full);border:1px solid rgba(255,255,255,.25);background:transparent;color:#e5e5e5;font-weight:500;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .bb-btn:hover:not(:disabled){background:rgba(255,255,255,.1)}.bb-btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}.bb-btn.primary:hover:not(:disabled){background:var(--accent-h)}.bb-btn:disabled{opacity:.4;cursor:not-allowed}
-.shell.navoff{grid-template-columns:1fr}.shell.navoff .sidecol{display:none}
+.shell.navoff{grid-template-columns:60px minmax(0,1fr)}.shell.navoff .sidecol{display:none}
 .hdr-l .hbtn{width:28px;height:28px;margin:0 0 0 2px}.hdr-l .hbtn svg{margin:0}
 
 /* custom views and Save as view */
