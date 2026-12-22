@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LineChart, Line, CartesianGrid, ReferenceLine } from "recharts";
-import { ExternalLink, MoreHorizontal, FileDown, Pause, ArrowLeft, PanelRightClose, PanelRightOpen, PanelLeftClose, PanelLeftOpen, Braces, FlaskConical, Copy, Globe, Building2, GripVertical, Play, Sigma, ClipboardPlus, LogIn, NotebookText, LayoutGrid, Layers, Percent, Scissors, Hash, CalendarClock, MapPin, ArrowDownWideNarrow, ListX, Code, Shield, BadgeCheck, FilePen, Newspaper, ReceiptText, Eye, Zap, Scale, Workflow, MessageSquare, ListOrdered, Gauge, MessagesSquare, CalendarDays, Users, Inbox, Activity, ClipboardList, Home, LayoutDashboard, TrendingUp, Landmark, FileBarChart, FileSpreadsheet, CalendarCheck, CalendarPlus, ShieldCheck, Headphones, Bot, FileSearch, Banknote, UserRound, ScrollText, Database, CircleCheck, Pill, ClipboardCheck, Trash2, FileUp, Pencil, Lock, Upload, FileText, ChevronRight, ChevronDown, Check, CheckCircle2, AlertTriangle, X, Search, Sparkles, Send, Clock, Link2, Loader2, Info, Receipt, BarChart3, Circle, PanelLeft, Bell, Mic, BookOpen, Settings, HelpCircle, Download, Plus, ThumbsUp, ThumbsDown, ZoomIn, ZoomOut, ArrowUp, ArrowRight, SkipForward, ListChecks, SlidersHorizontal, ListFilter, ChevronUp, ChevronLeft, Printer, Maximize2, History, UserPlus, TrendingDown, Ban, ArrowLeftRight, CircleHelp, Calendar, RefreshCw, Share2, ArrowDown, ShieldPlus, Lightbulb, Wrench } from "lucide-react";
+import { AlertCircle, ExternalLink, MoreHorizontal, FileDown, Pause, ArrowLeft, PanelRightClose, PanelRightOpen, PanelLeftClose, PanelLeftOpen, Braces, FlaskConical, Copy, Globe, Building2, GripVertical, Play, Sigma, ClipboardPlus, LogIn, NotebookText, LayoutGrid, Layers, Percent, Scissors, Hash, CalendarClock, MapPin, ArrowDownWideNarrow, ListX, Code, Shield, BadgeCheck, FilePen, Newspaper, ReceiptText, Eye, Zap, Scale, Workflow, MessageSquare, ListOrdered, Gauge, MessagesSquare, CalendarDays, Users, Inbox, Activity, ClipboardList, Home, LayoutDashboard, TrendingUp, Landmark, FileBarChart, FileSpreadsheet, CalendarCheck, CalendarPlus, ShieldCheck, Headphones, Bot, FileSearch, Banknote, UserRound, ScrollText, Database, CircleCheck, Pill, ClipboardCheck, Trash2, FileUp, Pencil, Lock, Upload, FileText, ChevronRight, ChevronDown, Check, CheckCircle2, AlertTriangle, X, Search, Sparkles, Send, Clock, Link2, Loader2, Info, Receipt, BarChart3, Circle, PanelLeft, Bell, Mic, BookOpen, Settings, HelpCircle, Download, Plus, ThumbsUp, ThumbsDown, ZoomIn, ZoomOut, ArrowUp, ArrowRight, SkipForward, ListChecks, SlidersHorizontal, ListFilter, ChevronUp, ChevronLeft, Printer, Maximize2, History, UserPlus, TrendingDown, Ban, ArrowLeftRight, CircleHelp, Calendar, RefreshCw, Share2, ArrowDown, ShieldPlus, Lightbulb, Wrench } from "lucide-react";
 import * as XLSX from "xlsx";
 
 /* ============================================================
@@ -821,7 +821,10 @@ function ProvEditPanel({ term, contract, onChange, onSave, onCancel }) {
   return (
     <div className="pe">
       <div className="pe-b">
-        <DsField label="Name" value={term.title || ruleTitle(contract, term)} onChange={(v) => onChange({ title: v })} />
+        <div className="fxg">
+          <DsField label="Name" value={term.title || ruleTitle(contract, term)} onChange={(v) => onChange({ title: v })} />
+          {isPricingTerm(term) ? (() => { const order = pricingOrder(contract); const pos = order.findIndex((x) => x.id === term.id); return <DsField label="Priority" value={String(term.priority ?? pos)} onChange={(v) => { const n = v.replace(/[^\d]/g, ""); onChange({ priority: n === "" ? 0 : Number(n) }); }} helper={order.length > 1 ? `Runs ${pos + 1} of ${order.length}${pos > 0 ? ", after " + provName(order[pos - 1], contract) : ""}. Lower runs first.` : "Lower runs first."} />; })() : <DsField label="Priority" value="Not needed" disabled helper="It does not change the amount, so it has no run order." />}
+        </div>
         <DsField label="Explanation of provision" type="area" rows={3} value={term.summary || ""} onChange={(v) => onChange({ summary: v })} />
         <div className="pe-h">Conditions</div>
         <div className="pb-if"><span>If</span><span className="seg sm" role="group" aria-label="Match">{["ALL", "ANY"].map((m) => <button key={m} type="button" className={spec.match === m ? "on" : ""} aria-pressed={spec.match === m} onClick={() => write({ ...spec, match: m })}>{m}</button>)}</span><span>conditions are satisfied</span></div>
@@ -835,11 +838,13 @@ function ProvEditPanel({ term, contract, onChange, onSave, onCancel }) {
           </div>
         ))}
         <DsBtn kind="tertiary" className="pe-add" prefix={<Plus size={16} />} onClick={() => write({ ...spec, conds: [...spec.conds, { field: "", op: "", value: "" }] })}>Condition</DsBtn>
+        {isPricingTerm(term) || term.category === "Appeals" ? (<>
         <div className="pe-h">Calculation</div>
         <div className="fxg">
           <DsField label="Calculation" type="select" value={spec.calc.kind} onChange={(v) => write({ ...spec, calc: { ...spec.calc, kind: v } })} options={CALC_KINDS.map((x) => [x[0], x[1]])} />
           <DsField label={"Value (" + (k ? k[2] : "") + ")"} value={spec.calc.value} onChange={(v) => write({ ...spec, calc: { ...spec.calc, value: v.replace(/[^\d.]/g, "") } })} />
         </div>
+        </>) : <><div className="pe-h">Calculation</div><div className="muted small">This provision checks or holds claims. It does not change the amount.</div></>}
         <div className="pe-h">Effective dates</div>
         <EffDates noLabel t={term} contract={contract} onChange={onChange} />
       </div>
@@ -1300,19 +1305,14 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
                 return (
                   <tr key={r.id} className={"rvrow" + (m.cpt || m.loc || m.rate ? " missrow" : "") + (isOn ? " active" : "") + (changedRows[r.id] ? " chg" : "")}>
                     <td className="ec" ref={reg("cpt")}><div className="rvp"><span className="rvp-i">{m.cpt || m.loc || m.rate ? <AlertTriangle size={16} aria-label="This row has missing information" /> : null}</span>{r.manual
-                      ? <SheetCell miss={m.cpt} value={r.cpt} onSave={(v) => setRate(r.id, "cpt", v)} display={<span className="mono">{r.cpt || "Add"}</span>} />
+                      ? <SheetCell type="code" miss={m.cpt} value={r.cpt} onSave={(v) => setRate(r.id, "cpt", v)} display={<span className="mono">{r.cpt || "Add"}</span>} />
                       : <button className="ecell plain" title={(r.svc ? r.svc + ". " : "") + "Show where this rate is in the contract"} onClick={toSrc}><span className="mono b">{r.cpt === "All PT codes" ? "All PT" : r.cpt}</span></button>}</div></td>
                     <td><span className="nowrap" title={r.payerGroup + (r.method === "per_visit" ? ", flat rate per visit" : "")}>{r.plan || "n/a"}</span></td>
                     <td className="ec" ref={reg("loc")}>
-                      <label className={"ddcell" + (m.loc ? " miss" : "")}>
-                        <select value={r.state || ""} aria-label={"Locality for " + (r.cpt || "new rate") + " " + (r.plan || "")} onChange={(ev) => setRate(r.id, "locality", ev.target.value)}>
-                          {!r.state && <option value="">Select</option>}
-                          {locOpts.map((o) => <option key={o} value={o}>{o}</option>)}
-                        </select><ChevronDown size={14} className="ddcell-i" />
-                      </label>
+                      <SelCell miss={m.loc} value={r.state || ""} options={locOpts} onSave={(v) => setRate(r.id, "locality", v)} />
                     </td>
-                    <td className={isPct ? "ec" : ""}>{isPct ? <SheetCell value={r.discount != null ? String(r.discount) : ""} check={num} onSave={(v) => setRate(r.id, "discount", v)} display={r.discount != null ? r.discount + "%" : "n/a"} /> : <span className="muted" title="Flat rate per visit">n/a</span>}</td>
-                    <td className="ec" ref={reg("rate")}><SheetCell miss={m.rate} value={rateOf(r) != null ? rateOf(r).toFixed(2) : ""} check={num} onSave={(v) => setRate(r.id, "rate", v)} display={<span title={refSched(r) ? (r.basis || "Referenced fee schedule") : undefined}>{rateOf(r) != null ? fmt(rateOf(r)) : refSched(r) ? <span className="muted">Fee schedule</span> : "Add"}</span>} /></td>
+                    <td className={isPct ? "ec" : ""}>{isPct ? <SheetCell type="percent" value={r.discount != null ? String(r.discount) : ""} onSave={(v) => setRate(r.id, "discount", v)} display={r.discount != null ? r.discount + "%" : "n/a"} /> : <span className="muted" title="Flat rate per visit">n/a</span>}</td>
+                    <td className="ec" ref={reg("rate")}><SheetCell type="money" miss={m.rate} value={rateOf(r) != null ? rateOf(r).toFixed(2) : ""} onSave={(v) => setRate(r.id, "rate", v)} display={<span title={refSched(r) ? (r.basis || "Referenced fee schedule") : undefined}>{rateOf(r) != null ? fmt(rateOf(r)) : refSched(r) ? <span className="muted">Fee schedule</span> : "Add"}</span>} /></td>
                     <td className="r mono nowrap rv-num" title={r.method === "per_visit" ? "per visit" : "per unit"}>{amt != null ? fmt(amt) : "–"}</td>
                     <td className="r mono nowrap rv-num">{amt != null && vol ? fmt(r2(amt * vol), 0) : <span className="muted" title={r.manual ? "" : "No claim history for this plan in the demo"}>–</span>}</td>
                     <td className="rvt-x"><button className="icon rv-del" aria-label={"Delete rate " + (r.cpt || "new rate") + " " + (r.plan || "")} title="Delete rate" onClick={() => set((d) => ({ ...d, removedRows: { ...(d.removedRows || {}), [r.id]: true } }))}><Trash2 size={16} /></button></td>
@@ -1335,7 +1335,7 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
                 <div key={t.id} className={"pv-card pv2" + ((focus && focus.termId === t.id) || aiTermId === t.id ? " focus" : "")}>
                   <div className="pv2-top">
                     <div className="pv2-ttl">
-                      <div className="pv2-eye">{t.category === "Rate" ? "Pricing" : t.category}</div>
+                      <div className="pv2-eye">{t.category === "Rate" ? "Pricing" : t.category}{isPricingTerm(t) && (() => { const pos = pricingOrder(view).findIndex((x) => x.id === t.id); return pos >= 0 ? <><span className="pv2-dot" />Priority {t.priority ?? pos}</> : null; })()}</div>
                       <div className="pv2-name">{(t.source || t.page) ? <button type="button" className="pv2-src" title="Show it in the contract" onClick={() => point(t.source || t.src, 0, { termId: t.id, page: t.page })}>{t.title || (t.ruleKey || t.category === "State" || t.category === "Authorization" ? ruleTitle(view, t) : provName(t, view))}</button> : (t.title || (t.ruleKey || t.category === "State" || t.category === "Authorization" ? ruleTitle(view, t) : provName(t, view)))} <ProvPop t={t} contract={view} file={cur.name} /></div>
                     </div>
                     <div className="pv2-act">
@@ -2411,29 +2411,45 @@ const CT_PLAIN = { contract: (c) => c.number, ver: verOf, payer: (c) => c.master
 const ctDate = (s) => (s ? s.slice(5, 7) + "/" + s.slice(8, 10) + "/" + s.slice(2, 4) : "");
 /* Spreadsheet Table Cell (Design System 3.0, node 5832:130315): String, Date and Locked types.
    Hover shows the type icon, click puts the cell in Focus, Enter or leaving the cell saves, Escape cancels. */
-function SheetCell({ type = "string", value, display, onSave, check, children, miss }) {
+/* ---------- Inline editing, one pattern for every table ----------
+   The cell keeps its size while editing: the shown value stays in place (hidden) and the editor sits on top of it.
+   Types: text, code (uppercase), money ($, decimals), percent (%), number (whole), date, and SelCell for lists. */
+const CELL_NUM = { money: "decimal", percent: "decimal", number: "numeric" };
+const cleanNum = (v) => String(v).replace(/[$,%\s]/g, "");
+function defaultCheck(type, v) {
+  if (type === "money") { const n = Number(cleanNum(v)); return !v.trim() ? "Enter an amount" : isNaN(n) ? "Enter an amount, like 42.50" : n < 0 ? "The amount can't be negative" : ""; }
+  if (type === "percent") { const n = Number(cleanNum(v)); return !v.trim() || isNaN(n) ? "Enter a percent, like 82" : n <= 0 || n > 200 ? "Enter a percent between 1 and 200" : ""; }
+  if (type === "number") return !/^\d+$/.test(cleanNum(v)) ? "Enter a whole number" : "";
+  return !v.trim() ? "Required" : "";
+}
+function SheetCell({ type = "string", value, display, onSave, check, children, miss, align, wrap }) {
   const [edit, setEdit] = useState(false);
   const [draft, setDraft] = useState("");
   const [err, setErr] = useState("");
   if (type === "locked") return <div className="ecell lock" title="Set by the system">{display}<Lock size={14} className="ecell-i" /></div>;
-  const start = () => { setDraft(value || ""); setErr(""); setEdit(true); };
+  const right = align ? align === "right" : !!CELL_NUM[type];
+  const start = () => { setDraft(value == null ? "" : String(value)); setErr(""); setEdit(true); };
   const done = (save) => {
     if (!save) { setEdit(false); return; }
-    const v = String(draft).trim();
-    const e = check ? check(v) : (!v ? "Required" : "");
+    let v = String(draft).trim();
+    const e = check ? check(v) : defaultCheck(type, v);
     if (e) { setErr(e); return; }
-    setEdit(false); if (v !== (value || "")) onSave(v);
+    if (CELL_NUM[type]) v = cleanNum(v);
+    if (type === "code") v = v.toUpperCase();
+    setEdit(false); if (v !== String(value == null ? "" : value)) onSave(v);
   };
-  if (edit) return (
-    <div className={"ecell on" + (err ? " err" : "")} title={err || undefined}>
-      <input autoFocus type={type === "date" ? "date" : "text"} value={draft} aria-label="Edit value" aria-invalid={!!err}
-        onChange={(e) => { setDraft(e.target.value); setErr(""); }} onBlur={() => done(true)}
-        onKeyDown={(e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); }} />
-      {err && <span className="ecell-err">{err}</span>}
-    </div>
-  );
   const I = type === "date" ? Calendar : Pencil;
-  return <button className={"ecell" + (miss ? " miss" : "") + (type === "date" ? " dt" : "")} onClick={start}>{display}{children}<I size={14} className="ecell-i" /></button>;
+  return (
+    <span className={"ecw" + (edit ? " on" : "") + (err ? " err" : "")}>
+      <button type="button" className={"ecell" + (miss ? " miss" : "") + (type === "date" ? " dt" : "") + (right ? " num" : "")} onClick={start} tabIndex={edit ? -1 : 0} aria-hidden={edit || undefined}>{display}{children}<I size={14} className="ecell-i" /></button>
+      {edit && wrap && <textarea className="ecw-in wrap" autoFocus value={draft} aria-label="Edit value" aria-invalid={!!err} onFocus={(e) => e.target.select()} onChange={(e) => { setDraft(e.target.value.replace(/\n/g, " ")); setErr(""); }} onBlur={() => done(true)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); done(true); } if (e.key === "Escape") done(false); }} />}
+      {edit && !wrap && <input className={"ecw-in" + (right ? " r" : "")} autoFocus type={type === "date" ? "date" : "text"} inputMode={CELL_NUM[type]} value={draft} aria-label="Edit value" aria-invalid={!!err}
+        onFocus={(e) => { if (type !== "date") e.target.select(); }}
+        onChange={(e) => { setDraft(e.target.value); setErr(""); }} onBlur={() => done(true)}
+        onKeyDown={(e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); }} />}
+      {edit && err && <><AlertCircle size={14} className="ecw-erri" aria-hidden="true" /><span className="ecell-err" role="alert">{err}</span></>}
+    </span>
+  );
 }
 const CT_EDIT = { payer: 1, loc: 1, start: 1, end: 1 };
 const CT_CELLS = {
@@ -2444,9 +2460,9 @@ const CT_CELLS = {
     const tip = [`v1  Original agreement${c.original || (!am.length && c.uploaded) ? ", " + (c.original || c.uploaded) : ""}`, ...am.map((a) => `v${a.version}  ${a.reason || "Amendment uploaded"}${a.on ? ", " + when(a.on) : ""}`)].join("\n");
     return <span className="ctver"><span className="vtip" tabIndex={0} data-tip={tip} aria-label={"Version history: " + tip.replace(/\n/g, ". ")}><Chip>{verOf(c)}</Chip></span></span>;
   },
-  payer: (c, ed) => <SheetCell value={c.masterPayer} onSave={(v) => ed({ masterPayer: v }, "Payer")} display={<span className="ctwrap">{c.masterPayer}</span>} />,
+  payer: (c, ed) => <SheetCell wrap value={c.masterPayer} onSave={(v) => ed({ masterPayer: v }, "Payer")} display={<span className="ctwrap">{c.masterPayer}</span>} />,
   type: (c) => <span className="row gap wrap ctype">{lobsOf(c).map((g) => <Chip key={g} tone={toneOf(g)}>{g}</Chip>)}</span>,
-  loc: (c, ed) => <SheetCell value={locOf(c)} onSave={(v) => ed({ locality: v }, "Facility / Locality")} display={<span className="ctwrap">{locOf(c)}</span>} />,
+  loc: (c, ed) => <SheetCell wrap value={locOf(c)} onSave={(v) => ed({ locality: v }, "Facility / Locality")} display={<span className="ctwrap">{locOf(c)}</span>} />,
   start: (c, ed) => <SheetCell type="date" value={c.effectiveStart} onSave={(v) => ed({ effectiveStart: v }, "Start date")} check={(v) => (!v ? "Required" : c.effectiveEnd && v > c.effectiveEnd ? "Start must be on or before the end date" : "")} display={<span className="nowrap">{ctDate(c.effectiveStart) || "n/a"}</span>} />,
   end: (c, ed) => <SheetCell type="date" value={c.effectiveEnd} onSave={(v) => ed({ effectiveEnd: v }, "End date")} check={(v) => (!v ? "Required" : c.effectiveStart && v < c.effectiveStart ? "End must be on or after the start date" : "")} display={<span className="nowrap">{ctDate(c.effectiveEnd) || "n/a"}</span>} />,
   rates: (c) => <SheetCell type="locked" display={CT_PLAIN.rates(c)} />, prov: (c) => <SheetCell type="locked" display={CT_PLAIN.prov(c)} />, up: (c) => <SheetCell type="locked" display={CT_PLAIN.up(c)} />,
@@ -2519,13 +2535,43 @@ function exportRatesCsv(c, list, ruleOn) {
   const aoa = ratesAoa([{ ...c, rows: list }], ruleOn, true);
   downloadCsv(`${c.number}_rates_selected.csv`, aoa[0], aoa.slice(1));
 }
+/* Priority: only provisions that change the amount have a run order. Lower runs first; ties keep contract order. */
+const isPricingTerm = (t) => t.category !== "Appeals" && t.category !== "State" && t.category !== "Authorization" && t.category !== "License" || /\bCQ\b|PTA|modifier/i.test(t.summary || "") && t.category === "License";
+function pricingOrder(c) {
+  const terms = (c.terms || []).map((t, i) => ({ t, i })).filter(({ t }) => isPricingTerm(t));
+  return terms.sort((a, b) => (a.t.priority ?? a.i) - (b.t.priority ?? b.i) || a.i - b.i).map(({ t }) => t);
+}
 function exportProvisionsFile(c, terms, ext) {
   const aoa = provisionsAoa([{ ...c, terms }]);
   if (ext === "csv") { downloadCsv(`${c.number}_provisions_selected.csv`, aoa[0], aoa.slice(1)); return; }
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, xlSheet(aoa), "Provisions"); XLSX.writeFile(wb, terms.length === 1 ? `${c.number}_${slug(provName(terms[0], c))}.xlsx` : `${c.number}_provisions.xlsx`);
 }
 const copyText = (t, toast, what) => { try { navigator.clipboard.writeText(t); toast && toast(`Copied ${what}`); } catch (e) { toast && toast("Copy is not available here"); } };
-function ContractDetail({ c, ruleOn, openDoc, toast, rsel = {}, setRsel, psel = {}, setPsel, onOpenProvisions }) {
+/* Priority in the contract's provisions table: drag the row, or double-click the number to type a new position */
+/* A select that looks like the other editable cells until it is clicked */
+function SelCell({ value, options, label = (x) => x, onSave, miss, placeholder = "Select" }) {
+  const [edit, setEdit] = useState(false);
+  return (
+    <span className={"ecw" + (edit ? " on" : "")}>
+      <button type="button" className={"ecell sel" + (miss ? " miss" : "")} aria-invalid={miss || undefined} title={value ? label(value) : placeholder} onClick={() => setEdit(true)} tabIndex={edit ? -1 : 0} aria-hidden={edit || undefined}><span>{value ? label(value) : placeholder}</span><ChevronDown size={14} className="ecell-i" /></button>
+      {edit && <ChevronDown size={14} className="ecw-chev" aria-hidden="true" />}
+      {edit && <select className="ecw-in sel" autoFocus value={value || ""} aria-label="Edit value" onChange={(e) => { setEdit(false); if (e.target.value && e.target.value !== value) onSave(e.target.value); }} onBlur={() => setEdit(false)} onKeyDown={(e) => { if (e.key === "Escape") setEdit(false); }}>{!value && <option value="">{placeholder}</option>}{options.map((o) => <option key={o} value={o}>{label(o)}</option>)}</select>}
+    </span>
+  );
+}
+function PriCell({ pos, max, onSet }) {
+  const [edit, setEdit] = useState(false), [v, setV] = useState(String(pos));
+  const commit = () => { setEdit(false); const n = parseInt(v, 10); if (!isNaN(n)) onSet(Math.max(0, Math.min(max, n))); };
+  return (
+    <span className={"ecw pri" + (edit ? " on" : "")}>
+      <span className="rl-pri drag" title="Drag the row, or double-click to type a priority" tabIndex={edit ? -1 : 0} onDoubleClick={() => { setV(String(pos)); setEdit(true); }} onKeyDown={(e) => { if (e.key === "Enter") { setV(String(pos)); setEdit(true); } }}><GripVertical size={12} />{pos}</span>
+      {edit && <input className="ecw-in r" autoFocus inputMode="numeric" aria-label="Priority" value={v} onFocus={(e) => e.target.select()} onChange={(e) => setV(e.target.value.replace(/[^\d]/g, ""))} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") { setEdit(false); setV(String(pos)); } }} onClick={(e) => e.stopPropagation()} draggable={false} onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }} />}
+    </span>
+  );
+}
+function ContractDetail({ c, ruleOn, openDoc, toast, rsel = {}, setRsel, psel = {}, setPsel, onOpenProvisions, onReorder, onEditRate }) {
+  const setRate = (r, patch, what) => onEditRate && onEditRate(c.id, r.id, patch, `${what} on ${r.cpt === "All PT codes" ? "the visit rate" : r.cpt} (${r.plan})`);
+  const [dragId, setDragId] = useState(null), [overId, setOverId] = useState(null);
   const am = c.amendments || [];
   const versions = [{ v: 1, change: "Original agreement", on: c.original || (!am.length ? c.uploaded : ""), file: c.file, orig: true }, ...am.map((a) => ({ v: a.version, change: a.reason || "Amendment", on: a.on, file: a.file }))].reverse();
   const lines = (c.rows || []).map((r) => ({ r, amt: calcUnit(r, c, TODAY, ruleOn || {}, false).amount }));
@@ -2533,22 +2579,25 @@ function ContractDetail({ c, ruleOn, openDoc, toast, rsel = {}, setRsel, psel = 
     <div className="ctdet-b">
       <div className="ctdet-h">Rates</div>
       <div className="ctdet-t">
-        <table className="gtbl ctnest">
+        <table className="gtbl ctnest ratet">
           <thead><tr><th className="sel"><input type="checkbox" aria-label="Select all rates" checked={lines.length > 0 && lines.every(({ r }) => rsel[r.id])} ref={(el) => { if (el) { const n = lines.filter(({ r }) => rsel[r.id]).length; el.indeterminate = n > 0 && n < lines.length; } }} onChange={(e) => setRsel(e.target.checked ? Object.fromEntries(lines.map(({ r }) => [r.id, true])) : {})} /></th><th>Procedure</th><th>Description</th><th>Plan</th><th>LOB</th><th>Method</th><th>Locality</th><th className="r" title="Billable rate from the charge master, per unit">Billable</th><th className="r">Disc. %</th><th className="r">Rate</th><th className="r">Expected allowed</th></tr></thead>
           <tbody>
             {lines.map(({ r, amt }) => (
               <tr key={r.id} className={rsel[r.id] ? "on" : ""}>
                 <td className="sel"><input type="checkbox" aria-label={"Select rate " + r.cpt + " " + (r.plan || "")} checked={!!rsel[r.id]} onChange={(e) => setRsel({ ...rsel, [r.id]: e.target.checked })} /></td>
-                <td className="mono b">{r.cpt === "All PT codes" ? "All PT" : r.cpt}</td>
-                <td className="ctd-desc">{r.svc}</td>
-                <td className="nowrap">{r.plan}</td>
-                <td>{r.payerGroup}</td>
-                <td className="nowrap">{METHOD[r.method] || r.method}</td>
-                <td className="nowrap">{r.state || "n/a"}</td>
-                <td className="r mono" title="Charge master">{billableOf(r.cpt) != null ? fmt(billableOf(r.cpt)) : <span className="muted">{r.cpt === "All PT codes" ? "Varies" : "n/a"}</span>}</td>
-                <td className="r">{r.method === "percent_of_fee_schedule" && r.discount != null ? r.discount + "%" : <span className="muted">n/a</span>}</td>
-                <td className="r mono">{(r.method === "per_visit" ? r.flat : r.base != null ? r.base : r.flat) != null ? fmt(r.method === "per_visit" ? r.flat : r.base != null ? r.base : r.flat) : <span className="muted">Fee schedule</span>}</td>
-                <td className="r mono rowact-td">{amt != null ? <>{fmt(amt)}<span className="muted small"> {r.method === "per_visit" ? "/visit" : "/unit"}</span></> : "–"}
+                <td className="ec rt-ed2" onClick={(e) => e.stopPropagation()}><SheetCell type="code" value={r.cpt} check={(v) => (/^(\d{5}|[A-Z]\d{4}|All PT codes)$/i.test(v.trim()) ? "" : "Enter a 5-character code, like 97110")} onSave={(v) => setRate(r, { cpt: v.trim().toUpperCase() === "ALL PT CODES" ? "All PT codes" : v.trim().toUpperCase(), svc: CPT[v.trim()] || r.svc }, "Procedure")} display={<span className="mono b">{r.cpt === "All PT codes" ? "All PT" : r.cpt}</span>} /></td>
+                <td className="ctd-desc ec rt-ed2" onClick={(e) => e.stopPropagation()}><SheetCell value={r.svc || ""} onSave={(v) => setRate(r, { svc: v.trim() }, "Description")} display={r.svc ? <span className="ctd-tx" title={r.svc}>{r.svc}</span> : <span className="muted">n/a</span>} /></td>
+                <td className="ec rt-ed2" onClick={(e) => e.stopPropagation()}><SelCell value={r.plan} options={[...new Set([...(c.plans || []).map((p) => p.plan), r.plan].filter(Boolean))]} onSave={(v) => { const p = (c.plans || []).find((x) => x.plan === v); setRate(r, { plan: v, payerGroup: p ? p.payerGroup : r.payerGroup }, "Plan"); }} /></td>
+                <td className="ec rt-ed2" onClick={(e) => e.stopPropagation()}><SelCell value={r.payerGroup} options={["Commercial", "Medicare", "Medicaid", "Workers' Comp", "Auto"]} onSave={(v) => setRate(r, { payerGroup: v }, "Line of business")} /></td>
+                <td className="ec rt-ed2" onClick={(e) => e.stopPropagation()}><SelCell value={r.method} options={Object.keys(METHOD)} label={(k) => METHOD[k]} onSave={(v) => setRate(r, { method: v, ...(v === "per_visit" && r.flat == null ? { flat: r.base } : {}), ...(v !== "per_visit" && r.base == null ? { base: r.flat } : {}), ...(v === "percent_of_fee_schedule" && r.discount == null ? { discount: 100 } : {}) }, "Method")} /></td>
+                <td className="ec rt-ed2" onClick={(e) => e.stopPropagation()}><SheetCell value={r.state || ""} onSave={(v) => setRate(r, { state: v.trim().toUpperCase() }, "Locality")} display={r.state ? <span title={r.state}>{r.state}</span> : <span className="muted">n/a</span>} /></td>
+                <td className="r mono" title="From the charge master, not the contract. Edit it in Charge Master.">{billableOf(r.cpt) != null ? fmt(billableOf(r.cpt)) : <span className="muted">{r.cpt === "All PT codes" ? "Varies" : "n/a"}</span>}</td>
+                <td className="r ec rt-ed" onClick={(e) => e.stopPropagation()}>{r.method === "percent_of_fee_schedule" ? <SheetCell type="percent" value={r.discount != null ? String(r.discount) : ""} onSave={(v) => setRate(r, { discount: Number(v) }, "Discount")} display={r.discount != null ? r.discount + "%" : <span className="muted">n/a</span>} /> : <span className="muted" title="Only percent-of-fee-schedule rates have a discount">n/a</span>}</td>
+                <td className="r mono ec rt-ed" onClick={(e) => e.stopPropagation()}>{(() => { const cur0 = r.method === "per_visit" ? r.flat : r.base != null ? r.base : r.flat; const key = r.method === "per_visit" || (r.base == null && r.flat != null) ? "flat" : "base";
+                  return <SheetCell type="money" value={cur0 != null ? Number(cur0).toFixed(2) : ""}
+                    onSave={(v) => { const n = r2(Number(v)); setRate(r, { [key]: n }, "Rate"); }}
+                    display={cur0 != null ? fmt(cur0) : <span className="muted">Fee schedule</span>} />; })()}</td>
+                <td className="r mono rowact-td">{amt != null ? <span title={r.method === "per_visit" ? "Per visit" : "Per unit"}>{fmt(amt)}{r.method === "per_visit" && <span className="muted small"> /visit</span>}</span> : "–"}
                   <RowActions actions={[{ label: "Export rate (Excel)", Icon: FileDown, onClick: () => { downloadRatesXlsx([{ ...c, rows: [r] }], ruleOn); toast && toast(`Exported rate ${r.cpt}, ${r.plan}`); } }]}
                     more={[
                       { label: "Copy row", Icon: Copy, onClick: () => copyText([r.cpt, r.svc, r.plan, r.payerGroup, METHOD[r.method] || r.method, r.state, r.discount != null ? r.discount + "%" : "", rateRate(r) != null ? fmt(rateRate(r)) : "", amt != null ? fmt(amt) : ""].join("\t"), toast, "rate " + r.cpt) },
@@ -2563,24 +2612,44 @@ function ContractDetail({ c, ruleOn, openDoc, toast, rsel = {}, setRsel, psel = 
       </div>
       <div className="ctdet-h">Provisions</div>
       <div className="ctdet-t">
-        <table className="gtbl ctnest">
-          <thead><tr><th className="sel"><input type="checkbox" aria-label="Select all provisions" checked={(c.terms || []).length > 0 && (c.terms || []).every((t) => psel[t.id])} ref={(el) => { if (el) { const n = (c.terms || []).filter((t) => psel[t.id]).length; el.indeterminate = n > 0 && n < (c.terms || []).length; } }} onChange={(e) => setPsel && setPsel(e.target.checked ? Object.fromEntries((c.terms || []).map((t) => [t.id, true])) : {})} /></th><th>Provision</th><th>Effective</th><th>Type</th></tr></thead>
+        <table className="gtbl ctnest rlt ctprov">
+          <thead><tr><th className="sel"><input type="checkbox" aria-label="Select all provisions" checked={(c.terms || []).length > 0 && (c.terms || []).every((t) => psel[t.id])} ref={(el) => { if (el) { const n = (c.terms || []).filter((t) => psel[t.id]).length; el.indeterminate = n > 0 && n < (c.terms || []).length; } }} onChange={(e) => setPsel && setPsel(e.target.checked ? Object.fromEntries((c.terms || []).map((t) => [t.id, true])) : {})} /></th><th title="Drag to change the run order">Priority</th><th>ID</th><th>Name</th><th>Calculation</th><th>Status</th><th>Effective</th></tr></thead>
           <tbody>
-            {(c.terms || []).map((t) => (
-              <tr key={t.id} className={psel[t.id] ? "on" : ""}>
-                <td className="sel"><input type="checkbox" aria-label={"Select provision " + provName(t, c)} checked={!!psel[t.id]} onChange={(e) => setPsel && setPsel({ ...psel, [t.id]: e.target.checked })} /></td>
-                <td className="ctdet-wrap">{t.summary}</td><td className="nowrap">{t.start || t.end ? <span className="b">{ctDate(t.start || c.effectiveStart)} to {ctDate(t.end || c.effectiveEnd)}</span> : <span className="muted">Contract dates</span>}</td>
-                <td className="rowact-td"><Chip>{t.category}</Chip>
-                  <RowActions actions={[{ label: "Export provision (Excel)", Icon: FileDown, onClick: () => { exportProvisionsFile(c, [t]); toast && toast(`Exported ${provName(t, c)}`); } }]}
-                    more={[
-                      { label: "Open in Automations", Icon: ExternalLink, onClick: () => onOpenProvisions && onOpenProvisions() },
-                      { label: "Copy provision", Icon: Copy, onClick: () => copyText(`${provName(t, c)}: ${t.summary}`, toast, "provision") },
-                      ...(c.file ? [{ label: "Open contract PDF", Icon: FileText, onClick: () => openDoc && openDoc(c.id, null) }] : []),
-                    ]} />
-                </td>
-              </tr>
-            ))}
-            {!(c.terms || []).length && <tr><td colSpan={4} className="empty">No provisions on this contract.</td></tr>}
+            {(() => {
+              const order = pricingOrder(c), rest = (c.terms || []).filter((t) => !order.includes(t));
+              const row = (t, pos) => {
+                const ch = provCalc(t, c)[0] || { icon: FileText, label: t.category }; const CI = ch.icon;
+                const off = t.ruleKey && !SCENARIO_OF[c.id] && ruleOn && !ruleOn[c.id + ":" + t.ruleKey];
+                const drag = pos != null;
+                return (
+                  <tr key={t.id} className={(psel[t.id] ? "on" : "") + (dragId === t.id ? " dragging" : "") + (overId === t.id ? " dropto" : "")} draggable={drag}
+                    onDragStart={drag ? (e) => { setDragId(t.id); e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", t.id); } catch (x) {} } : undefined}
+                    onDragOver={drag ? (e) => { if (dragId && dragId !== t.id) { e.preventDefault(); setOverId(t.id); } } : undefined}
+                    onDragLeave={drag ? () => setOverId(null) : undefined}
+                    onDrop={drag ? (e) => { e.preventDefault(); const ids = order.map((x) => x.id).filter((x) => x !== dragId); ids.splice(ids.indexOf(t.id) + (order.findIndex((x) => x.id === dragId) < order.findIndex((x) => x.id === t.id) ? 1 : 0), 0, dragId); onReorder && onReorder(c.id, ids); setDragId(null); setOverId(null); } : undefined}
+                    onDragEnd={() => { setDragId(null); setOverId(null); }}>
+                    <td className="sel"><input type="checkbox" aria-label={"Select provision " + provName(t, c)} checked={!!psel[t.id]} onChange={(e) => setPsel && setPsel({ ...psel, [t.id]: e.target.checked })} /></td>
+                    <td>{drag ? <PriCell pos={pos} max={order.length - 1} onSet={(n) => { const ids = order.map((x) => x.id).filter((x) => x !== t.id); ids.splice(Math.max(0, Math.min(n, ids.length)), 0, t.id); if (n !== pos) onReorder && onReorder(c.id, ids); }} /> : <span className="muted small" title="Does not change the amount, so it has no run order">-</span>}</td>
+                    <td className="nowrap">{prvIdOf(t)}</td>
+                    <td className="ctdet-wrap">{provName(t, c)}</td>
+                    <td><span className="rl-chip calc"><CI size={14} /><span className="ellip">{ch.label}</span></span></td>
+                    <td><span className={"rl-chip" + (off ? " off" : " ok")}>{off ? <Pause size={12} /> : <Play size={12} />}{off ? "Inactive" : "Active"}</span></td>
+                    <td className="nowrap rowact-td">{t.start || t.end ? <span className="b">{ctDate(t.start || c.effectiveStart)} to {ctDate(t.end || c.effectiveEnd)}</span> : <span className="muted">Contract dates</span>}
+                      <RowActions actions={[{ label: "Export provision (Excel)", Icon: FileDown, onClick: () => { exportProvisionsFile(c, [t]); toast && toast(`Exported ${provName(t, c)}`); } }]}
+                        more={[
+                          ...(drag && pos > 0 ? [{ label: "Move up", Icon: ArrowUp, onClick: () => { const ids = order.map((x) => x.id); const k = ids.indexOf(t.id); [ids[k - 1], ids[k]] = [ids[k], ids[k - 1]]; onReorder && onReorder(c.id, ids); } }] : []),
+                          ...(drag && pos < order.length - 1 ? [{ label: "Move down", Icon: ArrowDown, onClick: () => { const ids = order.map((x) => x.id); const k = ids.indexOf(t.id); [ids[k + 1], ids[k]] = [ids[k], ids[k + 1]]; onReorder && onReorder(c.id, ids); } }] : []),
+                          { label: "Open in Automations", Icon: ExternalLink, onClick: () => onOpenProvisions && onOpenProvisions() },
+                          { label: "Copy provision", Icon: Copy, onClick: () => copyText(`${provName(t, c)}: ${t.summary}`, toast, "provision") },
+                          ...(c.file ? [{ label: "Open contract PDF", Icon: FileText, onClick: () => openDoc && openDoc(c.id, null) }] : []),
+                        ]} />
+                    </td>
+                  </tr>
+                );
+              };
+              return [...order.map((t, k) => row(t, k)), ...rest.map((t) => row(t, null))];
+            })()}
+            {!(c.terms || []).length && <tr><td colSpan={7} className="empty">No provisions on this contract.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -2608,7 +2677,7 @@ function ContractDetail({ c, ruleOn, openDoc, toast, rsel = {}, setRsel, psel = 
   );
 }
 
-function ContractsPage({ pendingReview = [], onResume, onOpenProvisions, onEdit, contracts, ruleOn, setRuleOn, createdTerms, setCreatedTerms, onUpload, drawerRow, setDrawerRow, openDoc, toast, claims, ruleLog, setRuleLog }) {
+function ContractsPage({ pendingReview = [], onResume, onReorder, onOpenProvisions, onEdit, contracts, ruleOn, setRuleOn, createdTerms, setCreatedTerms, onUpload, drawerRow, setDrawerRow, openDoc, toast, claims, ruleLog, setRuleLog }) {
   const [q, setQ] = useState("");
   const [pop, setPop] = useState(null);
   const [showFilters, setShowFilters] = useState(false);
@@ -2743,7 +2812,7 @@ function ContractsPage({ pendingReview = [], onResume, onOpenProvisions, onEdit,
                         ]} />}
                     </td>)}
                   </tr>
-                  {isOpen && <tr className="ctdet"><td colSpan={vcols.length + 2}><ContractDetail c={c} ruleOn={ruleOn} openDoc={openDoc} toast={toast} rsel={rateSel.cid === c.id ? rateSel.ids : {}} setRsel={(ids) => { setRateSel({ cid: c.id, ids }); if (Object.values(ids).some(Boolean)) { setSelected({}); setProvSel({ cid: null, ids: {} }); } }} psel={provSel.cid === c.id ? provSel.ids : {}} setPsel={(ids) => { setProvSel({ cid: c.id, ids }); if (Object.values(ids).some(Boolean)) { setSelected({}); setRateSel({ cid: null, ids: {} }); } }} onOpenProvisions={onOpenProvisions} /></td></tr>}
+                  {isOpen && <tr className="ctdet"><td colSpan={vcols.length + 2}><ContractDetail c={c} ruleOn={ruleOn} openDoc={openDoc} toast={toast} rsel={rateSel.cid === c.id ? rateSel.ids : {}} setRsel={(ids) => { setRateSel({ cid: c.id, ids }); if (Object.values(ids).some(Boolean)) { setSelected({}); setProvSel({ cid: null, ids: {} }); } }} onReorder={onReorder} onEditRate={(cid, rid, patch, label) => onEdit(cid, { rows: (contracts.find((x) => x.id === cid) || c).rows.map((x) => (x.id === rid ? { ...x, ...patch } : x)) }, label)} psel={provSel.cid === c.id ? provSel.ids : {}} setPsel={(ids) => { setProvSel({ cid: c.id, ids }); if (Object.values(ids).some(Boolean)) { setSelected({}); setRateSel({ cid: null, ids: {} }); } }} onOpenProvisions={onOpenProvisions} /></td></tr>}
                 </React.Fragment>
               );
             })}
@@ -3030,6 +3099,7 @@ const BILLING_RULES = [
 ].map(([id, scope, state, name, action, more, owner]) => ({ id, scope, scopeIcon: scope === "Athelas" ? Globe : Building2, state, status: "Active", name, calcs: [{ icon: Workflow, label: action }], more, summary: "", owner, pri: null }));
 const OWNERS = ["MA", "SY", "SP", "RC", "KS", "LR"];
 function provCalc(t, c) {
+  if (t.calcSpec) { const ch = specChip(t.calcSpec.calc.kind, t.calcSpec.calc.value); if (ch) return [{ icon: ch[0], label: ch[1] }]; }
   const x = `${t.summary} ${t.when || ""} ${t.then || ""}`, k = provTypeOf(t);
   const money = (x.match(/\$\d+(?:\.\d+)?/) || [])[0], pct = (x.match(/\d+(?:\.\d+)?%/) || [])[0], days = (x.match(/(\d+) days/) || [])[1];
   if (k === "seq") return [{ icon: Percent, label: "Sequestration · 2%" }];
@@ -3042,8 +3112,16 @@ function provCalc(t, c) {
   if (k === "appeal") return [{ icon: CalendarClock, label: "Appeal · " + (days || "") + " days" }];
   return [{ icon: MapPin, label: "Hold claim" }];
 }
+function specName(k, v, c) {
+  const m = (x) => "$" + Number(x || 0).toFixed(2);
+  return { flat: `Flat visit rate (${m(v)})`, base: `Base fee schedule rate (${m(v)} / unit)`, cap: `Visit cap, lesser of (${m(v)})`, mppr: `MPPR multi-unit therapy reduction (${v || 50}% PE)`, units: `Unit maximum per visit (${v || 4} units)`, carve: `Carve-out (${m(v)} per service)`, carve2: "Work hardening carve-out ($250 + $100 per added hour)", mod: `PTA / OTA assistant modifier (CQ, ${v}%)`, esc: `Annual rate escalator (+${v}%)`, appeal: `Appeal window (${v} days)`, seq: `Medicare sequestration (${v || 2}% of Medicare share)` }[k];
+}
+function specChip(k, v) {
+  return { flat: [Layers, "Base rate · $" + v], base: [Layers, "Base rate · $" + v + " / unit"], cap: [ArrowDownWideNarrow, "Visit cap · $" + v], mppr: [Percent, "MPPR · " + (v || 50) + "% of PE"], units: [Hash, "Unit max · " + (v || 4)], carve: [Scissors, "Carve-out · $" + v], carve2: [Scissors, "Carve-out · $250 + $100/hr"], mod: [Percent, "Modifier CQ · " + v + "%"], esc: [TrendingUp, "Escalator · +" + v + "%"], appeal: [CalendarClock, "Appeal · " + v + " days"], seq: [Percent, "Sequestration · " + (v || 2) + "%"] }[k];
+}
 function provName(t, c) {
   if (t.title) return t.title;
+  if (t.calcSpec) { const n = specName(t.calcSpec.calc.kind, t.calcSpec.calc.value, c); if (n) return n; }
   const x = `${t.summary} ${t.when || ""} ${t.then || ""}`, k = provTypeOf(t);
   const money = (x.match(/\$\d+(?:\.\d+)?/) || [])[0], pct = (x.match(/\d+(?:\.\d+)?%/) || [])[0], days = (x.match(/(\d+) days/) || [])[1];
   const m2 = (v) => (v ? "$" + Number(v.slice(1)).toFixed(2) : "");
@@ -3067,9 +3145,11 @@ let PRV_NEXT = 301;
 const prvIdOf = (t) => { if (t.prvId) return t.prvId; if (!PRV_IDS) { PRV_IDS = {}; allProvTerms(DEFAULT_CONTRACTS).forEach(({ t: x }, k) => { PRV_IDS[x.id] = "PRV-" + (101 + k); }); } if (!PRV_IDS[t.id]) PRV_IDS[t.id] = "PRV-" + PRV_NEXT++; return PRV_IDS[t.id]; };
 function provRows(contracts, ruleOn) {
   let n = 100;
-  return allProvTerms(contracts).map(({ t, c, i }) => {
+  const rank = (c, t) => { const o = pricingOrder(c).findIndex((x) => x.id === t.id); return o < 0 ? 999 : o; };
+  const list = allProvTerms(contracts); const cIdx = {}; list.forEach(({ c }) => { if (cIdx[c.id] == null) cIdx[c.id] = Object.keys(cIdx).length; });
+  return list.slice().sort((a, b) => cIdx[a.c.id] - cIdx[b.c.id] || rank(a.c, a.t) - rank(b.c, b.t) || a.i - b.i).map(({ t, c, i }) => {
     const calcs = provCalc(t, c);
-    return { cid: c.id, tid: t.id, start: t.start || "", end: t.end || "", cStart: c.effectiveStart, cEnd: c.effectiveEnd, id: prvIdOf(t) + (++n ? "" : ""), scope: c.masterPayer, scopeIcon: Building2, contract: SCENARIO_OF[c.id] ? `${c.number}, scenario ${SCENARIO_OF[c.id]}` : c.number, state: "Published", status: t.ruleKey && !SCENARIO_OF[c.id] && ruleOn && !ruleOn[c.id + ":" + t.ruleKey] ? "Inactive" : "Active", name: provName(t, c), calcs: calcs.slice(0, 1), more: calcs.length - 1, summary: t.summary, owner: OWNERS[(n + i) % OWNERS.length], pri: i };
+    return { cid: c.id, tid: t.id, start: t.start || "", end: t.end || "", cStart: c.effectiveStart, cEnd: c.effectiveEnd, id: prvIdOf(t) + (++n ? "" : ""), scope: c.masterPayer, scopeIcon: Building2, contract: SCENARIO_OF[c.id] ? `${c.number}, scenario ${SCENARIO_OF[c.id]}` : c.number, state: "Published", status: t.ruleKey && !SCENARIO_OF[c.id] && ruleOn && !ruleOn[c.id + ":" + t.ruleKey] ? "Inactive" : "Active", name: provName(t, c), calcs: calcs.slice(0, 1), more: calcs.length - 1, summary: t.summary, owner: OWNERS[(n + i) % OWNERS.length], pri: isPricingTerm(t) ? (t.priority ?? pricingOrder(c).findIndex((x) => x.id === t.id)) : null };
   });
 }
 /* ---------- Create New Rule / Provision: full-view builder ----------
@@ -3166,6 +3246,7 @@ function condMet(x, d) {
 function lineRate(c, d, cpt) {
   const rows = (c.rows || []).filter((r) => r.cpt === cpt || r.cpt === "All PT codes");
   const row = rows.find((r) => r.plan === d.plan) || rows[0];
+  if (row && row.method === "per_visit" && row.cpt === cpt && row.flat != null) return row.flat;
   if (row && row.method !== "per_visit") { const a = calcUnit(row, c, d.dos, {}, false).amount; if (a != null) return a; }
   const rv = RVUS.find((x) => x.cpt === cpt);
   return rv ? rv.amount : null;
@@ -3175,7 +3256,7 @@ function dryRunOne(r, c, d) {
   const checks = conds.map((x) => ({ x, ok: condMet(x, d), actual: condActual(x.field, d) }));
   const met = checks.length ? (r.match === "ALL" ? checks.every((k) => k.ok) : checks.some((k) => k.ok)) : true;
   const billed = r2(d.lines.reduce((s2, l) => s2 + l.billed, 0));
-  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan);
+  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan && (!x.cpt || x.cpt === "All PT codes" || x.cpt === "n/a"));
   const units = d.lines.flatMap((l) => Array.from({ length: l.units }, () => ({ cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0 })));
   const before = flatRow ? flatRow.flat : r2(units.reduce((s2, u) => s2 + u.rate, 0));
   const v = Number(r.calc.value) || 0, k = r.calc.kind;
@@ -3382,11 +3463,17 @@ function allocate(total, weights) {
   let rest = r2(total - out.reduce((a, b) => a + b, 0)); for (let i = 0; rest > 0.0001 && i < out.length; i++) { out[i] = r2(out[i] + 0.01); rest = r2(rest - 0.01); }
   return out;
 }
+function splitAdj(l, cq, pct) {
+  if (!cq) return [{ code: "CO-45", label: "Charge exceeds fee schedule", amt: r2(Math.max(0, l.billed - l.paid)) }];
+  const rate = r2(l.paid / ((pct || 85) / 100)), red = r2(rate - l.paid);
+  return [{ code: "CO-45", label: "Charge exceeds fee schedule", amt: r2(Math.max(0, l.billed - rate)) }, { code: "CQ", label: `PT/OTA assistant reduction (${100 - (pct || 85)}%)`, amt: red }];
+}
+const ptaPctOf = (c) => { const t = (c.terms || []).find((x) => (x.calcSpec ? x.calcSpec.calc.kind === "mod" : /\bCQ\b|PTA|OTA/.test(x.summary || ""))); const m = t && (t.calcSpec ? t.calcSpec.calc.value : (String(t.summary).match(/(\d+)%/) || [])[1]); return Number(m) || 85; };
 function eobFromSpec(c, spec, id) {
   const p = (c.plans || [])[0] || {};
   const lines = spec.lines.map(([cpt, units]) => ({ cpt, units, billed: r2((spec.per || EOB_CHARGE[cpt] || 60) * units) }));
   const paid = allocate(spec.paid, lines.map((l) => (l.cpt === "97010" ? 0 : l.billed)));
-  lines.forEach((l, i) => { l.paid = paid[i]; l.allowed = paid[i]; l.adj = [{ code: "CO-45", label: "Charge exceeds fee schedule", amt: r2(l.billed - paid[i]) }]; l.pr = 0; });
+  lines.forEach((l, i) => { l.paid = paid[i]; l.allowed = paid[i]; l.adj = splitAdj(l, spec.cq, ptaPctOf(c)); l.pr = 0; });
   return { id, kind: "sample", title: `Sample ${spec.n}`, note: spec.note, payer: c.masterPayer, plan: p.plan, group: p.payerGroup, patient: "Sample patient", member: "SMP" + (100000 + spec.n * 7311), dos: "2026-11-12", remitDate: "2026-12-02", check: "EFT " + (88120000 + spec.n * 417), claimNo: "26" + (3300000 + spec.n * 1931), lines, cq: !!spec.cq };
 }
 function eobFromClaim(c, d) {
@@ -3399,19 +3486,19 @@ function eobOptionsFor(c, source) {
   const mine = (k, sp) => k === c.id || sp.cid === c.id;
   const own = Object.entries(SAMPLE_EOB_SPEC).filter(([k, sp]) => mine(k, sp));
   if (own.length) return own.map(([k, sp]) => ({ ...eobFromSpec(c, sp, "eob-" + c.id + "-" + k), own: true }));
-  return Object.entries(SAMPLE_EOB_SPEC).map(([k, sp]) => repriceEob({ ...eobFromSpec(c, sp, "eob-" + c.id + "-" + k), own: false }, c));
+  return Object.entries(SAMPLE_EOB_SPEC).sort(([, a], [, b]) => a.n - b.n).map(([k, sp]) => repriceEob({ ...eobFromSpec(c, sp, "eob-" + c.id + "-" + k), own: false }, c));
 }
 /* A sample built for another contract is paid at this contract's current provisions, so the dry run shows only what the provision being tested changes */
 function repriceEob(eob, c) {
   const rules = allProvTerms([c]).map(({ t, i }) => termAsRule(t, c, i)).sort((a, b) => Number(a.priority) - Number(b.priority));
   const res = chainForSheet(rules, c, { ...eob, lines: eob.lines.map((l) => ({ ...l, paid: 0 })) });
   const paid = res.finalLines.some((x) => x == null) ? allocate(res.final, eob.lines.map((l) => l.billed)) : res.finalLines;
-  return { ...eob, repriced: true, lines: eob.lines.map((l, i) => { const p = r2(Math.max(0, paid[i] || 0)); return { ...l, paid: p, allowed: p, adj: [{ code: "CO-45", label: "Charge exceeds fee schedule", amt: r2(Math.max(0, l.billed - p)) }] }; }) };
+  return { ...eob, repriced: true, lines: eob.lines.map((l, i) => { const p = r2(Math.max(0, paid[i] || 0)); return { ...l, paid: p, allowed: p, adj: splitAdj({ ...l, paid: p }, eob.cq, ptaPctOf(c)) }; }) };
 }
 /* the same chain as the "All provisions" test, keeping the amount of every line after every step for the sheet */
 function chainForSheet(rules, c, eob) {
   const d = { plan: eob.plan, group: eob.group, cq: eob.cq, dos: eob.dos, lines: eob.lines };
-  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan);
+  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan && (!x.cpt || x.cpt === "All PT codes" || x.cpt === "n/a"));
   const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
   let st = { units, visit: flatRow ? flatRow.flat : null, extra: 0 };
   const lineAmts = (s) => d.lines.map((_, li) => (s.visit != null ? null : r2(s.units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0))));
@@ -3467,7 +3554,7 @@ function downloadDryRunXlsx(res, eob, rule, c) {
   const wb = XLSX.utils.book_new();
   const calc = XLSX.utils.aoa_to_sheet([[`Dry run: ${rule.title || "Untitled provision"}`], [`${c.masterPayer}, ${c.number}. EOB ${eob.kind === "sample" ? "sample, " + eob.title.toLowerCase() : eob.title}. Claim ${eob.claimNo}, service date ${eob.dos}.`], [], head, ...rows.map((r) => r.map((v) => (v == null ? "visit level" : v))), tot, [], ["Result", res.variance > 0.005 ? "Underpaid" : res.variance < -0.005 ? "Overpaid" : "Paid as expected", "Variance", res.variance]]);
   XLSX.utils.book_append_sheet(wb, calc, "Calculation");
-  const eobSheet = XLSX.utils.aoa_to_sheet([["Payer", eob.payer], ["Plan", eob.plan], ["Patient", eob.patient], ["Claim", eob.claimNo], ["Service date", eob.dos], ["Remittance date", eob.remitDate], ["Check / EFT", eob.check], [], ["CPT", "Units", "Billed", "Allowed", "Paid", "Adjustment", "Adjustment amount", "Patient responsibility"], ...eob.lines.map((l) => [l.cpt, l.units, l.billed, l.allowed, l.paid, l.adj.map((a) => a.code).join(", "), l.adj.reduce((a, x) => a + x.amt, 0), l.pr])]);
+  const eobSheet = XLSX.utils.aoa_to_sheet([["Payer", eob.payer], ["Plan", eob.plan], ["Patient", eob.patient], ["Claim", eob.claimNo], ["Service date", eob.dos], ["Remittance date", eob.remitDate], ["Check / EFT", eob.check], [], ["CPT", "Units", "Billed", "Allowed", "Paid", "Adjustment", "Adjustment amount", "Patient responsibility"], ...eob.lines.map((l) => [l.cpt, l.units, l.billed, l.allowed, l.paid, l.adj.map((a) => `${a.code} ${a.amt.toFixed(2)}`).join("; "), r2(l.adj.reduce((a, x) => a + x.amt, 0)), l.pr])]);
   XLSX.utils.book_append_sheet(wb, eobSheet, "EOB");
   XLSX.writeFile(wb, `dry_run_${slug(c.masterPayer)}_${eob.claimNo}.xlsx`);
 }
@@ -3484,10 +3571,10 @@ function EobDoc({ eob }) {
       </div>
       <table className="eob-t2">
         <thead><tr><th>CPT</th><th className="r">Units</th><th className="r">Charges</th><th className="r">Allowed</th><th className="r">Adjustment</th><th className="r">Patient resp.</th><th className="r">Paid</th></tr></thead>
-        <tbody>{eob.lines.map((l, i) => <tr key={i}><td>{l.cpt}</td><td className="r">{l.units}</td><td className="r">{fmt(l.billed)}</td><td className="r">{fmt(l.allowed)}</td><td className="r"><span className="eob-code">{l.adj.map((a) => a.code).join(", ")}</span> {fmt(l.adj.reduce((a, x) => a + x.amt, 0))}</td><td className="r">{fmt(l.pr)}</td><td className="r">{fmt(l.paid)}</td></tr>)}</tbody>
+        <tbody>{eob.lines.map((l, i) => <tr key={i}><td>{l.cpt}</td><td className="r">{l.units}</td><td className="r">{fmt(l.billed)}</td><td className="r">{fmt(l.allowed)}</td><td className="r">{l.adj.map((a, k) => <div key={k} className="eob-adj"><span className="eob-code">{a.code}</span> {fmt(a.amt)}</div>)}</td><td className="r">{fmt(l.pr)}</td><td className="r">{fmt(l.paid)}</td></tr>)}</tbody>
         <tfoot><tr><td>Total</td><td /><td className="r">{fmt(t("billed"))}</td><td className="r">{fmt(t("allowed"))}</td><td className="r">{fmt(t("adj"))}</td><td className="r">{fmt(t("pr"))}</td><td className="r">{fmt(t("paid"))}</td></tr></tfoot>
       </table>
-      <div className="eob-legend"><b>CO-45</b> Charge exceeds fee schedule or maximum allowable. Contractual obligation, not billable to the patient.</div>
+      <div className="eob-legend"><b>CO-45</b> Charge exceeds fee schedule or maximum allowable. Contractual obligation, not billable to the patient.{eob.lines.some((l) => l.adj.some((a) => a.code === "CQ")) && <><br /><b>CQ</b> {eob.lines.find((l) => l.adj.some((a) => a.code === "CQ")).adj.find((a) => a.code === "CQ").label}: services furnished in whole or in part by a physical or occupational therapy assistant.</>}</div>
     </div>
   );
 }
@@ -3551,7 +3638,7 @@ function DryRunView({ rule, contract, noun, scope, setScope, eob, onClose, toast
 function DryRunLauncher({ rule, contract, isProv, noun, onOpen, last, init }) {
   const opts = useMemo(() => eobOptionsFor(contract, "sample"), [contract && contract.id]);
   const [pick, setPick] = useState(init && init.eob ? init.eob.id : "");
-  useEffect(() => { if (!opts.some((o) => o.id === pick)) setPick(opts[0] ? opts[0].id : ""); }, [opts]); // eslint-disable-line
+  useEffect(() => { if (!opts.some((o) => o.id === pick)) { const pref = rule.calc.kind === "mod" && opts.find((o) => o.cq); setPick(pref ? pref.id : opts[0] ? opts[0].id : ""); } }, [opts]); // eslint-disable-line
   const [scope, setScope] = useState(init ? init.scope : "one");
   if (!isProv) return <p className="muted">Dry runs for billing rules are not part of this demo.</p>;
   if (!contract) return <p className="muted">Choose a contract in Scope to dry run this provision.</p>;
@@ -3608,7 +3695,7 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
   const [rules, setRules] = useState(() => [seed && seed.rule ? seed.rule : newRule(type, 0)]);
   const [active, setActive] = useState(rules[0].id);
   const [navOff, setNavOff] = useState(false), [navW, setNavW] = useState(300);
-  const seedDry = useMemo(() => (seed && seed.dry && seed.rule ? (() => { const sc = contracts.find((x) => x.id === seed.rule.scope); const eob = sc && eobOptionsFor(sc, "sample")[0]; return eob ? { scope: "all", eob, id: seed.rule.id } : null; })() : null), []); // eslint-disable-line
+  const seedDry = useMemo(() => (seed && seed.dry && seed.rule ? (() => { const sc = contracts.find((x) => x.id === seed.rule.scope); const opts0 = sc ? eobOptionsFor(sc, "sample") : []; const eob = (seed.rule.calc.kind === "mod" && opts0.find((o) => o.cq)) || opts0[0]; return eob ? { scope: "all", eob, id: seed.rule.id } : null; })() : null), []); // eslint-disable-line
   const [panel, setPanel] = useState(seedDry ? "test" : "preview"), [panW, setPanW] = useState(null), [lastTab, setLastTab] = useState("preview");
   const [grpOpen, setGrpOpen] = useState(true);
   const [secOpen, setSecOpen] = useState({ general: true, desc: true, cond: true, calc: true, dates: true });
@@ -3719,10 +3806,10 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
   return (
     <div className="bd pb">
       <div className="bd-top pn">
-        <div className="pn-l"><h1 className="bd-title pn-t">{step === "review" ? `Submit ${isProv ? "provisions" : "rules"} for review` : seedDry ? `Dry run ${seed.rule.editOf}` : seed && seed.rule ? `Edit ${seed.rule.editOf}` : `Create New ${isProv ? "Provision" : "Rule"}`}</h1><button className="icon" aria-label="Copy link" title="Copy link" onClick={() => toast("Link copied")}><Link2 size={16} /></button></div>
+        <div className="pn-l"><h1 className="bd-title pn-t">{step === "review" ? `Submit ${isProv ? "provisions" : "rules"}` : seedDry ? `Dry run ${seed.rule.editOf}` : seed && seed.rule ? `Edit ${seed.rule.editOf}` : `Create New ${isProv ? "Provision" : "Rule"}`}</h1><button className="icon" aria-label="Copy link" title="Copy link" onClick={() => toast("Link copied")}><Link2 size={16} /></button></div>
         {seedDry && <div className="pn-ctl"><button className="bd-rail-b" aria-label="Close the dry run" title="Close the dry run" onClick={closeDrv}><X size={18} /></button></div>}
         {!seedDry && <div className="pn-ctl">
-          <StepJump steps={[{ k: "build", l: stepLabel, st: step === "build" ? "In progress" : "Done" }, { k: "review", l: "Submit for review", st: step === "review" ? "In progress" : "Pending" }]} current={step} onPick={(k) => (k === "review" ? goReview() : setStep("build"))} />
+          <StepJump steps={[{ k: "build", l: stepLabel, st: step === "build" ? "In progress" : "Done" }, { k: "review", l: "Submit", st: step === "review" ? "In progress" : "Pending" }]} current={step} onPick={(k) => (k === "review" ? goReview() : setStep("build"))} />
           <span className="pn-div" aria-hidden="true" />
           {step === "build" ? <DsBtn kind="destructive-tertiary" onClick={onCancel}>Cancel</DsBtn> : <DsBtn kind="tertiary" prefix={<ArrowLeft size={16} />} onClick={() => setStep("build")}>Back</DsBtn>}
           {step === "build" ? <DsBtn kind="primary" onClick={goReview} suffix={<ArrowRight size={16} />}>Continue</DsBtn>
@@ -3803,7 +3890,7 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
                   <section className="drs-c drs-calc" aria-label="Calculation sheet">
                     <div className="drv-ph"><span className="b">Calculation</span><span className={"drv-verdict " + (drvSum.variance > 0.005 ? "bad" : drvSum.variance < -0.005 ? "over" : "ok")}>{drvSum.variance > 0.005 ? "Underpaid " + fmt(drvSum.variance) : drvSum.variance < -0.005 ? "Overpaid " + fmt(-drvSum.variance) : "Paid as expected"}</span><span className="grow" /><DsBtn kind="secondary" prefix={<Download size={15} />} onClick={() => { downloadDryRunXlsx(drvSum.res, drv.eob, drvRule, c); toast("Downloaded the Excel output"); }}>Download Excel</DsBtn></div>
                     <CalcSheet res={drvSum.res} />
-                    {drv.scope === "all" && (() => { const ran = sheetModel(drvSum.res).ran; if (ran.length < 2) return null; const rev = chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob); return Math.abs(rev.final - drvSum.res.final) > 0.005 ? <div className="drv-order">Runs in priority order: {ran.map((s2) => s2.r.title.replace(/ \(.*\)$/, "")).join(", then ")}. In the reverse order: <b>{fmt(rev.final)}</b>.</div> : null; })()}
+                    {drv.scope === "all" && (() => { const ran = sheetModel(drvSum.res).ran; if (ran.length < 2) return null; const rev = chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob); return Math.abs(rev.final - drvSum.res.final) >= 0.05 ? <div className="drv-order">Runs in priority order: {ran.map((s2) => s2.r.title.replace(/ \(.*\)$/, "")).join(", then ")}. In the reverse order: <b>{fmt(rev.final)}</b>.</div> : null; })()}
                   </section>
                 </div>
               )}
@@ -3944,7 +4031,8 @@ function ProvisionDetail({ row, rows, contracts, statusOf, onStatus, notes = [],
   );
 }
 
-function RuleListPage({ type, contracts, toast, onNew, drafts = [], onSetTermDates, onOpenRow, statusMap = {}, hits = {}, onApprove, ruleOn }) {
+function RuleListPage({ type, contracts, toast, onNew, drafts = [], onSetTermDates, onOpenRow, statusMap = {}, hits = {}, onApprove, ruleOn, onReorder }) {
+  const [dragRow, setDragRow] = useState(null), [overRow, setOverRow] = useState(null);
   const isProv = type === "provisions";
   const base = (isProv ? provRows(contracts, ruleOn) : type === "Billing" ? BILLING_RULES : []).map((r) => (statusMap[r.id] ? { ...r, status: statusMap[r.id] } : r));
   const all = [...drafts, ...base];
@@ -3953,6 +4041,8 @@ function RuleListPage({ type, contracts, toast, onNew, drafts = [], onSetTermDat
   const [sel, setSel] = useState({});
   let rows = all.filter((r) => (tab === "active" ? r.status === "Active" : tab === "drafts" ? r.state === "Draft" || r.state === "Requested" : true));
   if (q) rows = rows.filter((r) => `${r.id} ${r.name} ${r.scope} ${r.summary}`.toLowerCase().includes(q.toLowerCase()));
+  /* ordered by priority (lowest runs first); provisions without a run order go last; ties keep contract order */
+  if (isProv) rows = rows.map((r, k) => ({ r, k })).sort((a, b) => (a.r.pri ?? 999) - (b.r.pri ?? 999) || a.k - b.k).map((x) => x.r);
   const nDraft = all.filter((r) => r.state === "Draft" || r.state === "Requested").length, nAct = all.filter((r) => r.status === "Active").length;
   const noun = isProv ? "Provisions" : "Rules";
   const tabs = [["all", `All ${noun}` + (isProv ? ` (${all.length})` : "")], ["active", `Active ${noun}` + (isProv ? "" : ` (${nAct})`)], ["drafts", "Drafts" + (nDraft ? ` (${nDraft})` : "")]];
@@ -3973,14 +4063,20 @@ function RuleListPage({ type, contracts, toast, onNew, drafts = [], onSetTermDat
           <table className="gtbl rlt">
             <thead><tr>
               <th className="sel"><input type="checkbox" aria-label="Select all" checked={allOn} ref={(el) => { if (el) el.indeterminate = nSel > 0 && !allOn; }} onChange={() => setSel(allOn ? {} : Object.fromEntries(rows.map((r) => [r.id, true])))} /></th>
-              <th className="rl-rad" aria-label="Run" /><th className="rl-prih">Priority <ArrowUp size={12} className="inl" /></th><th>ID</th><th>Scope</th><th>State</th><th>Status</th><th>Name</th><th>{isProv ? "Calculations" : "Actions"}</th>{isProv && <th className="r" title="Claims this provision ran on: its conditions matched and the date of service was inside its dates">Claims affected</th>}{isProv && <th>Effective</th>}{isProv && <th>Summary</th>}<th aria-label="Owner" />
+              <th className="rl-rad" aria-label="Run" /><th className="rl-prih"><span className="th-sort">Priority<ArrowUp size={12} aria-hidden="true" /></span></th><th>ID</th><th>Scope</th><th>State</th><th>Status</th><th>Name</th><th>{isProv ? "Calculations" : "Actions"}</th>{isProv && <th className="r" title="Claims this provision ran on: its conditions matched and the date of service was inside its dates">Claims affected</th>}{isProv && <th>Effective</th>}{isProv && <th>Summary</th>}<th aria-label="Owner" />
             </tr></thead>
             <tbody>
               {rows.map((r) => { const SI = r.scopeIcon; return (
-                <tr key={r.id} className="rl-row" onClick={() => (isProv && onOpenRow ? onOpenRow(r.id, rows) : toast("Rule details are not part of this demo"))}>
+                <tr key={r.id} className={"rl-row" + (dragRow && dragRow.id === r.id ? " dragging" : "") + (overRow === r.id ? " dropto" : "")} onClick={() => (isProv && onOpenRow ? onOpenRow(r.id, rows) : toast("Rule details are not part of this demo"))}
+                  draggable={!!(isProv && r.cid && r.pri != null)}
+                  onDragStart={isProv && r.cid && r.pri != null ? (e) => { setDragRow(r); e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", r.id); } catch (x) {} } : undefined}
+                  onDragOver={(e) => { if (dragRow && dragRow.id !== r.id && dragRow.cid === r.cid && r.pri != null) { e.preventDefault(); setOverRow(r.id); } }}
+                  onDragLeave={() => setOverRow(null)}
+                  onDrop={(e) => { if (!dragRow || dragRow.cid !== r.cid || r.pri == null) return; e.preventDefault(); const c = contracts.find((x) => x.id === r.cid); const order = pricingOrder(c).map((t) => t.id); const from = order.indexOf(dragRow.tid), to = order.indexOf(r.tid); const ids = order.filter((x) => x !== dragRow.tid); ids.splice(ids.indexOf(r.tid) + (from < to ? 1 : 0), 0, dragRow.tid); onReorder && onReorder(r.cid, ids); setDragRow(null); setOverRow(null); }}
+                  onDragEnd={() => { setDragRow(null); setOverRow(null); }}>
                   <td className="sel" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={"Select " + r.id} checked={!!sel[r.id]} onChange={(e) => setSel({ ...sel, [r.id]: e.target.checked })} /></td>
                   <td className="rl-rad"><Circle size={16} className="muted" /></td>
-                  <td><span className="rl-pri"><GripVertical size={12} />{r.pri == null ? "-" : r.pri}</span></td>
+                  <td>{r.pri == null ? <span className="muted small" title="Does not change the amount, so it has no run order">-</span> : <span className={"rl-pri" + (isProv && r.cid ? " drag" : "")} title={isProv && r.cid ? "Drag onto another provision of the same contract to change the run order" : undefined}><GripVertical size={12} />{r.pri}</span>}</td>
                   <td className="nowrap">{r.id}</td>
                   <td><span className="rl-chip" title={r.contract ? `${r.scope}, ${r.contract}` : r.scope}><SI size={14} /><span className="ellip">{r.scope}</span></span></td>
                   <td><span className={"rl-chip" + (r.state === "Requested" ? " req" : r.state === "Draft" ? "" : " ok")}>{r.state === "Passed" ? <CheckCircle2 size={14} /> : r.state === "Draft" ? <Clock size={14} /> : r.state === "Requested" ? <Send size={14} /> : <Upload size={14} />}{r.state}</span></td>
@@ -5687,7 +5783,7 @@ function AssistantPanel({ context, prompts = [], onClose }) {
 /* ---------- Pricing claims with provisions (one engine for the dry run and the claims on the scenario contracts) ----------
    Active, published provisions run in priority order; a provision only runs when the date of service is inside its dates. */
 function runChain(rules, c, d) {
-  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan);
+  const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan && (!x.cpt || x.cpt === "All PT codes" || x.cpt === "n/a"));
   const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
   let st = { units, visit: flatRow ? flatRow.flat : null, extra: 0 };
   const total = (s) => r2((s.visit != null ? s.visit : s.units.reduce((a, u) => a + u.rate, 0)) + s.extra);
@@ -5899,16 +5995,33 @@ export default function App() {
   }, [pending, loaded, contracts]);
 
   /* Approve a Requested provision: it joins its contract as published and active, and starts pricing claims */
+  const prvSeq = useRef(900);
+  const addProvision = (r, rowId) => {
+    const c = contracts.find((x) => x.id === r.scope); if (!c) return null;
+    const sent = ruleSentence(r, contracts);
+    const spec = { match: r.match, conds: r.conds.filter((x) => x.field && x.op && x.field !== "Plan"), calc: { kind: r.calc.kind, value: Number(r.calc.value) || 0 } };
+    const orig = r.editOf ? provRows(contracts, ruleOn).find((x) => x.id === r.editOf) : null;
+    const keepName = !orig || (r.title && r.title !== orig.name);
+    const term = { prvId: orig ? undefined : rowId, id: orig ? orig.tid : "ap-" + rowId, section: orig ? (c.terms.find((t) => t.id === orig.tid) || {}).section : "", category: r.calc.kind === "appeal" ? "Appeals" : "Rate", title: keepName ? r.title || "" : "", summary: r.explain || sent.then, when: sent.when, then: sent.then, start: r.start || "", end: r.end || "", priority: r.priority === "" ? 99 : Number(r.priority), calcSpec: spec };
+    setContracts((prev) => prev.map((x) => (x.id !== c.id ? x : { ...x, terms: orig ? x.terms.map((t) => (t.id === orig.tid ? { ...t, ...term } : t)) : [...x.terms, term] })));
+    return { c, orig };
+  };
   const approveDraft = (rowId) => {
     const dr = ruleDrafts.find((x) => x.type === "provisions" && x.row.id === rowId); if (!dr || !dr.row.spec) return;
     const r = dr.row.spec, c = contracts.find((x) => x.id === r.scope); if (!c) { toast("Choose a contract for this provision first"); return; }
     const sent = ruleSentence(r, contracts);
     const spec = { match: r.match, conds: r.conds.filter((x) => x.field && x.op && x.field !== "Plan"), calc: { kind: r.calc.kind, value: Number(r.calc.value) || 0 } };
     const orig = r.editOf ? provRows(contracts).find((x) => x.id === r.editOf) : null;
-    const term = { prvId: orig ? undefined : rowId, id: orig ? orig.tid : "ap-" + rowId, section: orig ? (c.terms.find((t) => t.id === orig.tid) || {}).section : "", category: r.calc.kind === "appeal" ? "Appeals" : "Rate", title: r.title || "", summary: r.explain || sent.then, when: sent.when, then: sent.then, start: r.start || "", end: r.end || "", priority: r.priority === "" ? 99 : Number(r.priority), calcSpec: spec };
+    const keepName = !orig || (r.title && r.title !== orig.name);
+    const term = { prvId: orig ? undefined : rowId, id: orig ? orig.tid : "ap-" + rowId, section: orig ? (c.terms.find((t) => t.id === orig.tid) || {}).section : "", category: r.calc.kind === "appeal" ? "Appeals" : "Rate", title: keepName ? r.title || "" : "", summary: r.explain || sent.then, when: sent.when, then: sent.then, start: r.start || "", end: r.end || "", priority: r.priority === "" ? 99 : Number(r.priority), calcSpec: spec };
     setContracts((prev) => prev.map((x) => (x.id !== c.id ? x : { ...x, terms: orig ? x.terms.map((t) => (t.id === orig.tid ? { ...t, ...term } : t)) : [...x.terms, term] })));
     setRuleDrafts((d) => d.filter((x) => x !== dr));
     toast(`Approved ${rowId}${orig ? ", " + orig.id + " updated" : ""}. It now prices claims on ${c.masterPayer}.`);
+  };
+  const reorderProvisions = (cid, ids) => {
+    setContracts((prev) => prev.map((c) => (c.id !== cid ? c : { ...c, terms: c.terms.map((t) => (ids.includes(t.id) ? { ...t, priority: ids.indexOf(t.id) } : t)) })));
+    const c = contracts.find((x) => x.id === cid);
+    toast(`Run order updated on ${c ? c.number : "the contract"}. Its claims were repriced.`);
   };
   const setTermDates = (cid, tid, patch, name) => {
     setContracts((prev) => prev.map((c) => (c.id !== cid ? c : { ...c, terms: c.terms.map((t) => (t.id === tid ? { ...t, ...patch } : t)) })));
@@ -6009,17 +6122,19 @@ export default function App() {
             {upload && <div className={"flowhost" + (flowShown ? "" : " hide")}><AddContractFlow key={upload} mode={upload} start={upload !== "csv" ? uploadStart : null} setAiHook={setAiHook} onProgress={setUpProg} onSettled={() => setUpSettled(true)} onCancel={() => setUpload(false)} onPublish={(es, stay, pending) => { setPendingReview(pending && pending.length ? pending : []); if (es[0] && es[0].amend) { const e0 = es[0], am = e0.amend; let v = 2, num = ""; setContracts((prev) => prev.map((c) => { if (c.id !== am.baseId) return c; v = (c.version || 1) + 1; num = c.number; return { ...e0.contract, id: c.id, number: c.number, version: v, uploaded: "Today", original: c.original || c.uploaded, amendments: [...(c.amendments || []), { version: v, on: TODAY, file: am.name, reason: am.reason || (am.kept ? `${am.kept} change${am.kept === 1 ? "" : "s"} from ${am.name}` : "Edited from " + am.name) }] }; })); setUpload(false); setTimeout(() => toast(`Saved ${num} as v${v}. ${am.kept} of ${am.diffs.length} amendment changes kept.`), 0); return; } es.forEach((e) => publish(e.contract, true, e.approved)); if (!stay) setUpload(false); setChapter("understand"); const np = es.reduce((s, e) => s + (e.contract.terms || []).filter((t) => t.category !== "Appeals").length, 0); toast(`Published ${es.length} contract${es.length === 1 ? "" : "s"}. ${np} provision${np === 1 ? " is" : "s are"} now active in Automations.`); }} /></div>}
             {!flowShown && <>
             {page === "automations" ? (auView && auView.startsWith("new:") ? <RuleBuilder key={auView + (seed ? seed.key : "")} seed={seed} onExitDry={() => { const back = seed && seed.rule && seed.rule.editOf; setSeed(null); setAuView("provisions"); setAuDetail(back || null); }} type={auView.slice(4)} contracts={contracts} toast={toast} onCancel={() => { setSeed(null); setAuView(auView.slice(4)); }}
-                onSubmit={(rs) => { const t = auView.slice(4); setRuleDrafts((d) => [...rs.map((r, i) => { const c = contracts.find((x) => x.id === r.scope); const k = CALC_KINDS.find((x) => x[0] === r.calc.kind); return { type: t, row: { id: (t === "provisions" ? "PRV-" : "BIL-") + (900 + d.length + i), scope: c ? c.masterPayer : t === "provisions" ? "No contract" : "Athelas", scopeIcon: t === "provisions" ? Building2 : Globe, contract: c ? c.number : "", state: "Requested", status: "Inactive", name: r.title || "Untitled " + (t === "provisions" ? "provision" : "rule"), calcs: [{ icon: t === "provisions" ? Sigma : Workflow, label: t === "provisions" ? `${k ? k[1].split(",")[0].replace(" (MPPR)", "") : r.calc.kind}${r.calc.value ? " · " + (k && k[2].startsWith("$") ? "$" + r.calc.value : r.calc.value + (k && k[2].startsWith("%") ? "%" : " " + (k ? k[2] : ""))) : ""}` : r.calc.kind }], more: 0, summary: r.explain, owner: "LR", pri: r.priority === "" ? null : Number(r.priority), start: r.start || "", end: r.end || "", spec: r, cidScope: r.scope } }; }), ...d]); setAuView(t); toast(`Submitted ${rs.length} ${t === "provisions" ? "provision" : "rule"}${rs.length === 1 ? "" : "s"} for review. ${rs.length === 1 ? "It stays" : "They stay"} inactive until QA approves.`); }} />
+                onSubmit={(rs) => { const t = auView.slice(4);
+                  if (t === "provisions") { const done = rs.map((r) => { const id = r.editOf || "PRV-" + prvSeq.current++; const out = addProvision(r, id); return out ? { id, ...out } : null; }).filter(Boolean); setSeed(null); setAuView(t); toast(done.length === 1 ? `${done[0].orig ? "Updated " + done[0].id : "Submitted " + done[0].id}. It now prices claims on ${done[0].c.masterPayer}.` : `Submitted ${done.length} provisions. They now price claims.`); return; }
+                  setRuleDrafts((d) => [...rs.map((r, i) => { const c = contracts.find((x) => x.id === r.scope); const k = CALC_KINDS.find((x) => x[0] === r.calc.kind); return { type: t, row: { id: (t === "provisions" ? "PRV-" : "BIL-") + (900 + d.length + i), scope: c ? c.masterPayer : t === "provisions" ? "No contract" : "Athelas", scopeIcon: t === "provisions" ? Building2 : Globe, contract: c ? c.number : "", state: "Submitted", status: "Active", name: r.title || "Untitled " + (t === "provisions" ? "provision" : "rule"), calcs: [{ icon: t === "provisions" ? Sigma : Workflow, label: t === "provisions" ? `${k ? k[1].split(",")[0].replace(" (MPPR)", "") : r.calc.kind}${r.calc.value ? " · " + (k && k[2].startsWith("$") ? "$" + r.calc.value : r.calc.value + (k && k[2].startsWith("%") ? "%" : " " + (k ? k[2] : ""))) : ""}` : r.calc.kind }], more: 0, summary: r.explain, owner: "LR", pri: r.priority === "" ? null : Number(r.priority), start: r.start || "", end: r.end || "", spec: r, cidScope: r.scope } }; }), ...d]); setAuView(t); toast(`Submitted ${rs.length} rule${rs.length === 1 ? "" : "s"}.`); }} />
               : auView === "provisions" && auDetail && auRows.find((r) => r.id === auDetail) ? (() => { const row = auRows.find((r) => r.id === auDetail); const fresh = provRows(contracts, ruleOn).find((r) => r.id === row.id) || row; return <ProvisionDetail key={row.id} row={fresh} rows={auRows} contracts={contracts} toast={toast} onSetTermDates={setTermDates}
                   statusOf={(r) => provStatus[r.id] || r.status} onStatus={(v) => { setProvStatus({ ...provStatus, [row.id]: v }); { const c0 = contracts.find((x) => x.id === fresh.cid); const t0 = c0 && c0.terms.find((x) => x.id === fresh.tid); if (t0 && t0.ruleKey) setRuleOn((p) => ({ ...p, [c0.id + ":" + t0.ruleKey]: v === "Active" })); } setProvNotes({ ...provNotes, [row.id]: [...(provNotes[row.id] || []), { who: "Lorenza Ramirez", ini: "LR", text: `${v === "Active" ? "activated" : "deactivated"} this provision. Recalculated claims on ${row.scope}`, when: "Just now" }] }); toast(`${row.id} is now ${v.toLowerCase()}. Claims on ${row.scope} were recalculated.`); }}
                   notes={provNotes[row.id] || []} onNote={(n) => setProvNotes({ ...provNotes, [row.id]: [...(provNotes[row.id] || []), n] })} onNav={(id) => setAuDetail(id)}
                   onEdit={() => { const r = seedFromRow(fresh, contracts); if (r) { setSeed({ rule: r, key: Date.now() }); setAuDetail(null); setAuView("new:provisions"); } }}
                   onDryRun={() => { const r = seedFromRow(fresh, contracts); if (r) { setSeed({ rule: r, dry: true, key: Date.now() }); setAuDetail(null); setAuView("new:provisions"); } }} />; })()
-              : auView ? <RuleListPage key={auView} type={auView} contracts={contracts} toast={toast} onSetTermDates={setTermDates} statusMap={provStatus} ruleOn={ruleOn} hits={provHits} onApprove={approveDraft} onOpenRow={(id, rs) => { setAuRows(rs); setAuDetail(id); }} onNew={() => { setSeed(null); setAuView("new:" + auView); }} drafts={ruleDrafts.filter((d) => d.type === auView).map((d) => d.row)} /> : <AutomationsPage contracts={contracts} toast={toast} onOpenProvisions={() => setAuView("provisions")} onOpenType={(t) => setAuView(t)} />) : PD_PAGES.includes(page) ? (
+              : auView ? <RuleListPage key={auView} type={auView} contracts={contracts} toast={toast} onSetTermDates={setTermDates} statusMap={provStatus} ruleOn={ruleOn} onReorder={reorderProvisions} hits={provHits} onApprove={approveDraft} onOpenRow={(id, rs) => { setAuRows(rs); setAuDetail(id); }} onNew={() => { setSeed(null); setAuView("new:" + auView); }} drafts={ruleDrafts.filter((d) => d.type === auView).map((d) => d.row)} /> : <AutomationsPage contracts={contracts} toast={toast} onOpenProvisions={() => setAuView("provisions")} onOpenType={(t) => setAuView(t)} />) : PD_PAGES.includes(page) ? (
               <div className="pd">
                 <PracticeNav page={page} onGo={(k) => { setPage(k); setOpenClaim(null); }} onInert={() => toast("Not part of this demo")} />
                 <section className="pd-main">
-                  {page === "contracts" ? <ContractsPage pendingReview={pendingReview} onResume={() => { setUploadStart({ items: pendingReview }); setPendingReview([]); setUpProg([]); setUpSettled(true); setUploadReady(true); setUpload("pdf"); }} onOpenProvisions={() => { setPage("automations"); setAuView("provisions"); }} onEdit={editContract} contracts={contracts} ruleOn={ruleOn} setRuleOn={setRuleOn} createdTerms={createdTerms} setCreatedTerms={setCreatedTerms} onUpload={(m) => (m === "csv" ? setUpload("csv") : setAddModal(true))} drawerRow={drawerRow} setDrawerRow={setDrawerRow} openDoc={openDoc} toast={toast} claims={claims} ruleLog={ruleLog} setRuleLog={setRuleLog} />
+                  {page === "contracts" ? <ContractsPage onReorder={reorderProvisions} pendingReview={pendingReview} onResume={() => { setUploadStart({ items: pendingReview }); setPendingReview([]); setUpProg([]); setUpSettled(true); setUploadReady(true); setUpload("pdf"); }} onOpenProvisions={() => { setPage("automations"); setAuView("provisions"); }} onEdit={editContract} contracts={contracts} ruleOn={ruleOn} setRuleOn={setRuleOn} createdTerms={createdTerms} setCreatedTerms={setCreatedTerms} onUpload={(m) => (m === "csv" ? setUpload("csv") : setAddModal(true))} drawerRow={drawerRow} setDrawerRow={setDrawerRow} openDoc={openDoc} toast={toast} claims={claims} ruleLog={ruleLog} setRuleLog={setRuleLog} />
                     : page === "rvus" ? <RvuPage contracts={contracts} toast={toast} rvu={rvu} setRvu={setRvu} />
                     : page === "fees" ? <FeeSchedulesPage contracts={contracts} rawContracts={rawContracts} schedules={schedules} onLoad={(h) => setFeeFlow({ hint: h })} />
                     : page === "hierarchy" ? <PayerHierarchyPage contracts={contracts} />
@@ -6657,16 +6772,20 @@ body.colrs-drag,body.colrs-drag *{cursor:col-resize!important;user-select:none!i
 .aitab.icononly{padding:0 6px}
 .ctbl th.ctx,.ctbl td.ctx{width:22px;padding:0 0 0 2px}.gtbl.ctbl th.sel,.gtbl.ctbl td.sel{width:28px;min-width:28px;padding:0 4px}.ctbl .gcol{width:22px}
 .ctbl tr.ctrow{cursor:pointer}.ctbl tr.ctrow:hover td{background:var(--accent-sub-h)}.ctbl tr.ctrow.open td{background:#f1f3fe;border-bottom:1px solid var(--bs)}
-.ctbl tr.ctdet>td{padding:12px 12px 16px 32px;background:#f1f3fe;height:auto}
+.ctbl tr.ctdet>td{padding:12px 8px 16px 12px;background:#f1f3fe;height:auto}
 .ctdet-b{display:flex;flex-direction:column;gap:8px;width:0;min-width:100%}
 .ctdet-sum{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--fg1);padding:4px 0}
 .ctdet-top{display:flex;align-items:center}
+.sel-in{height:30px;border:1px solid #1132ee;border-radius:6px;padding:0 6px;font:inherit;font-size:13px;max-width:150px;background:var(--base)}
+.ctdet .rt-ed .ecell .muted{font-family:"Geist",sans-serif;font-size:12px}.ctdet .rt-ed .ecell{font-family:"Geist Mono",monospace}
+.ctdet .gtbl.ctnest tr>th:first-child,.ctdet .gtbl.ctnest tr>td:first-child{padding-left:16px}.ctdet .gtbl.ctnest tr>th:last-child,.ctdet .gtbl.ctnest tr>td:last-child{padding-right:16px}.ctdet .gtbl.ctnest th.sel,.ctdet .gtbl.ctnest td.sel{width:44px;padding-right:4px}.ctdet .gtbl.ctnest td.ctd-desc{max-width:112px;width:112px;white-space:nowrap}.ctdet td.ctd-desc .ecell{max-width:100%;overflow:hidden}.ctd-tx{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ctdet .ctnest.ratet th{white-space:normal;line-height:1.25}.ctdet .ctnest.ratet td:nth-child(6){white-space:nowrap;max-width:104px}.ctdet .ctnest.ratet td:nth-child(4){white-space:nowrap;max-width:104px}.ctdet .ctnest.ratet td:nth-child(5){white-space:nowrap;max-width:84px}.ctdet .ctnest.ratet td:nth-child(7){white-space:nowrap;max-width:92px}.ctdet .ctnest.ratet td:is(:nth-child(4),:nth-child(5),:nth-child(7)) .ecell{max-width:100%;overflow:hidden}.ctdet .ctnest.ratet td:is(:nth-child(4),:nth-child(5),:nth-child(7)) .ecell>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;min-width:0}.ctdet .ctnest.ratet td:nth-child(6) .ecell{max-width:100%;overflow:hidden}.ctdet .ctnest.ratet td:nth-child(6) .ecell>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;min-width:0}
+.ctprov tr[draggable=true] .rl-pri.drag,.rlt tr[draggable=true] .rl-pri.drag{cursor:grab}.rlt tr.dragging td{opacity:.45}.rlt tr.dropto td{box-shadow:inset 0 2px 0 var(--accent)}.pri-in{width:48px;height:24px;border:1px solid #1132ee;border-radius:var(--r-full);padding:0 8px;font:12px "Geist Mono",monospace;text-align:center;outline:0}.ctprov tr.dragging td{opacity:.45}.ctprov tr.dropto td{box-shadow:inset 0 2px 0 var(--accent)}
 .ct-pend{display:flex;align-items:center;gap:10px;margin:0 0 10px;padding:10px 12px;border-radius:10px;background:#fdf5e7;border:1px solid rgba(194,112,35,.3);font-size:13px;color:var(--fg1)}
 .app .ctdet-tg{border:0;background:transparent;padding:0;text-align:left;cursor:pointer;align-self:flex-start}
 .eff{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px}.eff-k{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--fg2);min-width:84px}
 .eff input[type=date]{height:30px;border:1px solid var(--bs);border-radius:6px;padding:0 8px;font:inherit;font-size:13px;color:var(--fg1);background:var(--base)}.eff input[type=date]:focus{outline:0;border-color:#1132ee}
 .eff.err input[type=date]{border-color:#b52b2b}.eff-e{color:#b52b2b;font-size:12px}
-.rl-effc{display:inline-flex;align-items:center;gap:2px}.rlt td.rl-eff{min-width:220px}.rl-effc .ecell{min-height:30px}
+.rl-effc{display:inline-flex;align-items:center;gap:2px}.rlt td.rl-eff{min-width:220px}
 .ctbl td.rowact-td,.ctnest td.rowact-td{position:relative}
 .ctnest tr:hover .rowact,.ctnest tr:focus-within .rowact{display:inline-flex}
 .rowact{position:absolute;right:4px;top:50%;transform:translateY(-50%);display:none;align-items:center;gap:2px;padding:2px;border-radius:8px;background:var(--base);box-shadow:0 1px 4px rgba(0,0,0,.12);border:1px solid var(--bs);z-index:4}
@@ -6675,7 +6794,7 @@ body.colrs-drag,body.colrs-drag *{cursor:col-resize!important;user-select:none!i
 .rowact-menu{position:absolute;right:0;top:calc(100% + 4px);min-width:200px;background:var(--base);border:1px solid var(--bs);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.12);padding:4px 0;z-index:20}
 .app .rowact-menu button{display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;border:0;background:transparent;text-align:left;color:var(--fg1);white-space:nowrap}.app .rowact-menu button:hover{background:rgba(89,89,89,.05)}
 .bab.inline{position:static;transform:none;align-self:flex-start;margin-top:-2px}
-.ctnest tr.on td{background:var(--accent-sub-h)}.ctnest td,.ctnest th{padding-left:6px;padding-right:6px}.ctnest td.ctd-desc{white-space:normal;max-width:120px;line-height:1.35}.ctnest td.r.mono{white-space:nowrap}.ctnest th.sel,.ctnest td.sel{width:32px;padding:0 6px}.ctdet-h .dsbtn{font-weight:500}
+.ctnest tr.on td{background:var(--accent-sub-h)}.ctnest td,.ctnest th{padding-left:6px;padding-right:6px}.ctnest td.ctd-desc{white-space:normal;max-width:120px;line-height:1.35}.ctnest td.r.mono{white-space:nowrap}.ctdet-h .dsbtn{font-weight:500}
 .ctdet-h{font-weight:600;color:var(--fg1);display:flex;align-items:center;gap:6px;margin-top:4px}
 .ctdet-t{border:1px solid var(--bs);border-radius:var(--r-soft);overflow:auto;background:var(--base)}
 .gtbl.ctnest{min-width:0;width:100%;table-layout:auto}.ctnest td,.ctnest th{white-space:normal}.ctnest td{background:var(--base);color:var(--fg2)}.ctnest td.ctdet-wrap{white-space:normal;color:var(--fg1)}
@@ -6695,6 +6814,46 @@ td.r .ecell{justify-content:flex-end}
 .ecell.on{padding:0;box-shadow:inset 0 0 0 1px var(--accent);background:var(--base)}
 .ecell.on input{width:100%;min-height:36px;height:100%;border:0;outline:0;background:transparent;padding:7px 27px 7px 7px;font:inherit;color:var(--fg2)}
 .ecell.err{box-shadow:inset 0 0 0 1px var(--danger)}
+.ecw{position:relative;display:block;width:100%;min-width:0}
+.ecw.on>.ecell,.ecw.on>.rl-pri{visibility:hidden}
+.ecw-in{position:absolute;inset:0;width:100%;height:100%;min-height:0;box-sizing:border-box;margin:0;padding:0 8px;border:1px solid #1132ee;border-radius:6px;background:var(--base);font:inherit;font-size:13px;color:var(--fg1);outline:0;box-shadow:0 0 0 3px rgba(17,50,238,.12);z-index:2}
+.ecw-in.r{text-align:right}textarea.ecw-in.wrap{resize:none;padding:6px 8px;line-height:1.45;overflow:hidden}select.ecw-in{padding-right:4px;cursor:pointer}input.ecw-in[type=date]{padding-right:4px}
+.ecw.err .ecw-in{border-color:#b52b2b;box-shadow:0 0 0 3px rgba(181,43,43,.12)}
+.ecw.pri{display:inline-block;width:auto}.ecw.pri .ecw-in{border-radius:var(--r-full);text-align:center;padding:0 4px}
+.app .ecell.num{justify-content:flex-end;font-variant-numeric:tabular-nums}
+.ecell.sel>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Spreadsheet Table Cell, Design System 3.0 (node 5832:130315).
+   Enabled: 36px, 8px left / 28px right (icon slot), Geist 13/1.6, fg/primary, no icon.
+   Hover: bg/state/base/hover, fg/secondary, icon 14px at 6px from the edge (edit, calendar, chevron or lock).
+   Selected (keyboard focus): accent/a5 background with the icon. Focus (editing): 1px border/accent/strong, square, 7px / 27px.
+   Error: 1px border/semantic/strong/danger with the error icon at 5px; Error Hover adds the hover background.
+   Numerical: right aligned, the icon moves to the left (28px left / 8px right). */
+.ctdet .gtbl.ctnest td.ec{padding-left:0;padding-right:0}.ctbl.gtbl>tbody>tr.ctrow>td.ec:not(:has(.ctype)){max-width:108px}.ctdet .gtbl.ctnest tr>td.ec:first-child{padding-left:8px}
+.app .ecw>.ecell{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;height:100%;padding:8px 28px 8px 8px;border:0;border-radius:0;background:transparent;box-shadow:none;text-align:left;font:inherit;font-size:13px;line-height:1.6;font-weight:400;color:#1f1f1f;cursor:pointer}
+.app .ecw>.ecell .ecell-i{position:absolute;right:6px;left:auto;top:50%;transform:translateY(-50%);width:14px;height:14px;color:#737373;opacity:0;display:block;background:none}
+.app .ecw>.ecell:hover{background:rgba(89,89,89,.05);color:#454545}
+.app .ecw>.ecell:hover .ecell-i,.app .ecw>.ecell:focus-visible .ecell-i{opacity:1}
+.app .ecw>.ecell:focus-visible{outline:0;background:rgba(17,50,238,.05);color:#454545}
+.app .ecw>.ecell:focus-visible:hover{background:rgba(17,50,238,.08)}
+.app .ecw>.ecell.num{justify-content:flex-end;padding:8px 8px 8px 28px;font-variant-numeric:tabular-nums}
+.app .ecw>.ecell.num .ecell-i{left:6px;right:auto}
+.app .ecw>.ecell.miss{box-shadow:inset 0 0 0 1px #b52b2b;background:transparent;color:#454545;padding-right:28px}
+.app .ecw>.ecell.miss .ecell-i{display:none}
+.app .ecw>.ecell.miss::after{content:"";position:absolute;right:5px;top:50%;transform:translateY(-50%);width:14px;height:14px;background:no-repeat center/14px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b52b2b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cline x1='12' y1='8' x2='12' y2='12'/%3E%3Cline x1='12' y1='16' x2='12.01' y2='16'/%3E%3C/svg%3E")}
+.app .ecw>.ecell.miss.num::after{right:auto;left:5px}
+.app .ecw>.ecell.miss:hover{background:rgba(89,89,89,.05)}
+.app .ecell.lock{color:#737373}
+.app .ecw-in{border:1px solid #1132ee;border-radius:0;box-shadow:none;padding:0 27px 0 7px;color:#454545;font-size:13px;line-height:1.6;background:var(--base)}
+.app .ecw-in.r{padding:0 7px 0 27px;text-align:right}
+.app select.ecw-in.sel{appearance:none;-webkit-appearance:none;background:var(--base);cursor:pointer}
+.app .ecw-in:focus,.app .ecw-in:focus-visible{outline:none}
+.app .ecw>.ecw-in{position:absolute;inset:0;left:0;top:0;width:100%;max-width:none;min-width:0;height:100%;margin:0;box-sizing:border-box}
+.ecw-chev{position:absolute;right:5px;top:50%;transform:translateY(-50%);color:#1132ee;z-index:3;pointer-events:none}
+.app .ecw.err .ecw-in{border-color:#b52b2b;box-shadow:none}
+.ecw-erri{position:absolute;right:5px;top:50%;transform:translateY(-50%);color:#b52b2b;z-index:3;pointer-events:none}
+.ecw.err:has(.ecw-in.r) .ecw-erri{right:auto;left:5px}
+.app textarea.ecw-in.wrap{padding:7px 27px 7px 7px}
+.app .ecw.pri .ecw-in{border-radius:var(--r-full);padding:0 4px;text-align:center}
 .ecell-err{position:absolute;left:0;top:100%;z-index:3;margin-top:2px;background:var(--base);color:var(--danger);font-size:12px;line-height:1.4;padding:2px 6px;border-radius:var(--r-semi);box-shadow:0 2px 8px rgba(0,0,0,.12);white-space:nowrap}
 .bab{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:12;display:flex;align-items:center;gap:8px;background:var(--base);border:1px solid rgba(65,107,207,.2);border-radius:var(--r-extra);padding:4px 8px 4px 4px;box-shadow:0 6px 16px rgba(0,0,0,.08)}
 .bab-sel{display:flex;align-items:center;gap:2px;padding:2px}
@@ -6833,7 +6992,7 @@ td.r .ecell{justify-content:flex-end}
 .rl-bar{display:flex;align-items:center;padding:10px 16px}.app .rl-pill{height:32px;padding:0 14px;gap:6px}
 .rl-tw{margin:0 16px 16px}.gtbl.rlt{min-width:0}.rlt td{white-space:nowrap}.rl-row{cursor:pointer}.rl-row:hover td{background:var(--accent-sub-h)}
 .rlt th.rl-rad,.rlt td.rl-rad{width:28px;padding:0 4px}
-.rlt th.rl-prih{white-space:nowrap;min-width:96px;width:96px}
+.rlt th.rl-prih{white-space:nowrap;min-width:104px;width:104px}.th-sort{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.th-sort svg{flex:none}
 .rl-pri{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--bs);border-radius:var(--r-full);padding:0 8px;height:24px;color:var(--fg2);font-family:'Geist Mono',monospace;font-size:12px}
 .rl-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--bs);border-radius:var(--r-full);padding:0 10px;height:26px;color:var(--fg1);max-width:190px;background:var(--base)}
 .rl-chip.ok{color:#2a7d4b}.rl-chip.ok svg{color:#2a7d4b}.rl-chip.calc{color:var(--fg1)}.rl-chip.calc svg{color:var(--fg-accent)}
@@ -6932,7 +7091,7 @@ td.r .ecell{justify-content:flex-end}
 .eob-h{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #222;padding-bottom:10px;margin-bottom:12px}.eob-payer{font-size:15px;font-weight:700}.eob-t{text-align:right;font-weight:700;font-size:13px}
 .eob-meta{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;margin-bottom:14px}.eob-meta div{display:flex;gap:8px}.eob-meta span{color:#666;min-width:92px}
 .eob-t2{width:100%;border-collapse:collapse}.eob-t2 th{text-align:left;border-bottom:1px solid #222;padding:4px 4px;font-weight:700}.eob-t2 td{padding:4px;border-bottom:1px solid #ddd;white-space:nowrap}.eob-t2 .r{text-align:right}.eob-t2 tfoot td{font-weight:700;border-top:1px solid #222;border-bottom:0}
-.eob-legend{margin-top:12px;color:#444}.eob-code{color:#666;font-size:.9em}
+.eob-legend{margin-top:12px;color:#444}.eob-code{color:#666;font-size:.9em}.eob-adj{white-space:nowrap}
 .xl{display:flex;flex-direction:column;min-height:0;font-family:'Geist',sans-serif}
 .xl-fx{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-bottom:1px solid #d9d9d9;background:#fff;font-size:12px}
 .xl-ref{min-width:36px;padding:2px 6px;border:1px solid #d9d9d9;border-radius:3px;text-align:center;font-family:'Geist Mono',monospace}.xl-fxi{font-style:italic;color:#777}.xl-fxt{color:var(--fg1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
