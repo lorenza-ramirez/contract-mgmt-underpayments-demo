@@ -26,7 +26,7 @@ const num = (v) => (v === null || v === undefined || v === "" || isNaN(Number(v)
 const rng32 = (a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 
 /* ---------- reference data ---------- */
-const CPT = { "97110": "Therapeutic exercise", "97140": "Manual therapy", "97530": "Therapeutic activities", "97112": "Neuromuscular re-education", "97161": "PT evaluation, low complexity", "97010": "Hot or cold packs", "97750": "Functional capacity evaluation", "97545": "Work hardening, first 2 hours", "97546": "Work hardening, each additional hour" };
+const CPT = { "97110": "Therapeutic exercise", "97140": "Manual therapy", "97530": "Therapeutic activities", "97112": "Neuromuscular re-education", "97161": "PT evaluation, low complexity", "97010": "Hot or cold packs", "97750": "Functional capacity evaluation", "97545": "Work hardening, first 2 hours", "97546": "Work hardening, each additional hour" , "97116": "Gait training", "97032": "Electrical stimulation, manual", "97035": "Ultrasound", "97162": "PT evaluation, moderate complexity", "97163": "PT evaluation, high complexity", "97164": "PT re-evaluation" };
 const CPT_LIST = Object.keys(CPT);
 const CHARGE = { "97110": 85, "97140": 80, "97530": 95, "97112": 90, "97161": 210 };
 const FS_CASCADIA = { "97110": 42, "97140": 39.5, "97530": 48, "97112": 46, "97161": 138 };
@@ -1303,7 +1303,7 @@ function ContractReview({ aiTermId, onAiEdit, cur, contract, viewer, focus, poin
                 const num = (v) => (!/^\d+(\.\d+)?$/.test(v) ? "Enter a number" : "");
                 const isPct = r.method === "percent_of_fee_schedule";
                 return (
-                  <tr key={r.id} className={"rvrow" + (m.cpt || m.loc || m.rate ? " missrow" : "") + (isOn ? " active" : "") + (changedRows[r.id] ? " chg" : "")}>
+                  <tr key={r.id} className={"rvrow" + (m.cpt || m.loc || m.rate ? " missrow" : "") + (isOn ? " active" : "") + (changedRows[r.id] ? " chg" : "") + (r.manual ? "" : " rv-link")} title={r.manual ? undefined : "Show where this rate is in the contract"} onClick={(e) => { if (e.target.closest(".ecw, button, select, input, textarea, a")) return; toSrc(); }}>
                     <td className="ec" ref={reg("cpt")}><div className="rvp"><span className="rvp-i">{m.cpt || m.loc || m.rate ? <AlertTriangle size={16} aria-label="This row has missing information" /> : null}</span>{r.manual
                       ? <SheetCell type="code" miss={m.cpt} value={r.cpt} onSave={(v) => setRate(r.id, "cpt", v)} display={<span className="mono">{r.cpt || "Add"}</span>} />
                       : <button className="ecell plain" title={(r.svc ? r.svc + ". " : "") + "Show where this rate is in the contract"} onClick={toSrc}><span className="mono b">{r.cpt === "All PT codes" ? "All PT" : r.cpt}</span></button>}</div></td>
@@ -1579,15 +1579,26 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
   const cmap = contract ? { [contract.id]: contract } : {};
   const ruleOnPreview = contract ? { [contract.id + ":escalator"]: true, [contract.id + ":pta"]: true } : {};
   const point = (needle, nth, meta = {}) => setFocus({ needle, nth: nth || 0, nonce: Date.now(), ...meta });
-  const rowAnchor = (row) => {
-    if (isGen) return { needle: row.source, nth: 0, page: row.page };
+  const rowAnchorFor = (row, ctr, item) => {
+    if (!ctr) return { needle: "", nth: 0 };
+    /* amendments: a rate the amendment changes jumps to its line; every other rate is covered by the "remain unchanged" clause */
+    if (item && item.amend) {
+      const tx = (item.viewer && item.viewer.text) || "";
+      if (/^\d{5}$/.test(row.cpt) && tx.includes("CPT " + row.cpt)) return { needle: "CPT " + row.cpt, nth: 0, toEol: true };
+      const keep = (tx.match(/All other terms[^.\n]*\./) || [])[0];
+      if (keep) return { needle: keep, nth: 0 };
+    }
+    if (ctr.kind === "generic") return { needle: row.source, nth: 0, page: row.page };
+    const contract = ctr;
     const p = contract.plans.find((x) => x.plan === row.plan);
-    if (p && p.method !== "per_visit" && p.feeSchedule && /^\d{5}$/.test(row.cpt)) {
+    /* codes listed in the fee schedule exhibit jump to their line; codes priced only by the external fee schedule jump to the plan's payment clause */
+    if (p && p.method !== "per_visit" && p.feeSchedule && /^\d{5}$/.test(row.cpt) && row.base != null) {
       const order = [...new Set(contract.plans.map((x) => x.feeSchedule).filter(Boolean))].sort();
       return { needle: "CPT " + row.cpt, nth: Math.max(0, order.indexOf(p.feeSchedule)), toEol: true };
     }
     return { needle: (p && p.source) || contract.masterPayer, nth: 0 };
   };
+  const rowAnchor = (row) => rowAnchorFor(row, contract);
   const escTerm = contract && contract.terms.find((t) => t.ruleKey === "escalator");
 
   useEffect(() => {
@@ -1763,7 +1774,7 @@ function AddContractFlow({ mode = "pdf", start, onCancel, onPublish, setAiHook, 
             )}
             {it.status === "done" && it.result && it.result.contract && (
               <>
-                <ContractReview key={it.id} aiTermId={aiEdit && aiEdit.itemId === it.id ? aiEdit.termId : null} onAiEdit={(tid) => { if (!tid) { setAiEdit(null); return; } const snap = ((it.edits || {}).terms || {})[tid]; setAiEdit({ itemId: it.id, termId: tid, snap: snap ? { ...snap } : null }); setDocTab("edit"); }} cur={it} contract={it.result && it.result.contract} viewer={it.id === sel ? viewer : null} focus={it.id === sel ? focus : null} point={point} rowAnchor={it.id === sel ? rowAnchor : null} patch={patch} ruleList={it.amend || !(it.result && it.result.contract) ? [] : it.result.contract.terms.filter(isRuleable)} onPreview={ruleOnPreview} />
+                <ContractReview key={it.id} aiTermId={aiEdit && aiEdit.itemId === it.id ? aiEdit.termId : null} onAiEdit={(tid) => { if (!tid) { setAiEdit(null); return; } const snap = ((it.edits || {}).terms || {})[tid]; setAiEdit({ itemId: it.id, termId: tid, snap: snap ? { ...snap } : null }); setDocTab("edit"); }} cur={it} contract={it.result && it.result.contract} viewer={it.id === sel ? viewer : null} focus={it.id === sel ? focus : null} point={point} rowAnchor={(row) => rowAnchorFor(row, it.result && it.result.contract, it)} patch={patch} ruleList={it.amend || !(it.result && it.result.contract) ? [] : it.result.contract.terms.filter(isRuleable)} onPreview={ruleOnPreview} />
               </>
             )}
               </div>
@@ -2414,15 +2425,17 @@ const ctDate = (s) => (s ? s.slice(5, 7) + "/" + s.slice(8, 10) + "/" + s.slice(
 /* ---------- Inline editing, one pattern for every table ----------
    The cell keeps its size while editing: the shown value stays in place (hidden) and the editor sits on top of it.
    Types: text, code (uppercase), money ($, decimals), percent (%), number (whole), date, and SelCell for lists. */
-const CELL_NUM = { money: "decimal", percent: "decimal", number: "numeric" };
+const CELL_NUM = { money: "decimal", percent: "decimal", number: "numeric", decimal: "decimal" };
 const cleanNum = (v) => String(v).replace(/[$,%\s]/g, "");
 function defaultCheck(type, v) {
   if (type === "money") { const n = Number(cleanNum(v)); return !v.trim() ? "Enter an amount" : isNaN(n) ? "Enter an amount, like 42.50" : n < 0 ? "The amount can't be negative" : ""; }
   if (type === "percent") { const n = Number(cleanNum(v)); return !v.trim() || isNaN(n) ? "Enter a percent, like 82" : n <= 0 || n > 200 ? "Enter a percent between 1 and 200" : ""; }
   if (type === "number") return !/^\d+$/.test(cleanNum(v)) ? "Enter a whole number" : "";
+  if (type === "decimal") { const n = Number(cleanNum(v)); return !v.trim() || isNaN(n) ? "Enter a number, like 0.45" : n < 0 ? "The value can't be negative" : ""; }
   return !v.trim() ? "Required" : "";
 }
-function SheetCell({ type = "string", value, display, onSave, check, children, miss, align, wrap }) {
+function SheetCell({ type = "string", value, display, onSave, check, children, miss, align, wrap, suggestions }) {
+  const listId = useMemo(() => (suggestions ? "sc-" + Math.random().toString(36).slice(2) : undefined), [!!suggestions]);
   const [edit, setEdit] = useState(false);
   const [draft, setDraft] = useState("");
   const [err, setErr] = useState("");
@@ -2438,12 +2451,13 @@ function SheetCell({ type = "string", value, display, onSave, check, children, m
     if (type === "code") v = v.toUpperCase();
     setEdit(false); if (v !== String(value == null ? "" : value)) onSave(v);
   };
-  const I = type === "date" ? Calendar : Pencil;
+  const I = type === "date" ? Calendar : suggestions ? ChevronDown : Pencil;
   return (
     <span className={"ecw" + (edit ? " on" : "") + (err ? " err" : "")}>
       <button type="button" className={"ecell" + (miss ? " miss" : "") + (type === "date" ? " dt" : "") + (right ? " num" : "")} onClick={start} tabIndex={edit ? -1 : 0} aria-hidden={edit || undefined}>{display}{children}<I size={14} className="ecell-i" /></button>
       {edit && wrap && <textarea className="ecw-in wrap" autoFocus value={draft} aria-label="Edit value" aria-invalid={!!err} onFocus={(e) => e.target.select()} onChange={(e) => { setDraft(e.target.value.replace(/\n/g, " ")); setErr(""); }} onBlur={() => done(true)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); done(true); } if (e.key === "Escape") done(false); }} />}
-      {edit && !wrap && <input className={"ecw-in" + (right ? " r" : "")} autoFocus type={type === "date" ? "date" : "text"} inputMode={CELL_NUM[type]} value={draft} aria-label="Edit value" aria-invalid={!!err}
+      {edit && suggestions && <datalist id={listId}>{suggestions.map(([v, l]) => <option key={v} value={v} label={l}>{l}</option>)}</datalist>}
+      {edit && !wrap && <input className={"ecw-in" + (right ? " r" : "")} autoFocus list={listId} autoComplete="off" type={type === "date" ? "date" : "text"} inputMode={CELL_NUM[type]} value={draft} aria-label="Edit value" aria-invalid={!!err}
         onFocus={(e) => { if (type !== "date") e.target.select(); }}
         onChange={(e) => { setDraft(e.target.value); setErr(""); }} onBlur={() => done(true)}
         onKeyDown={(e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); }} />}
@@ -2549,11 +2563,62 @@ function exportProvisionsFile(c, terms, ext) {
 const copyText = (t, toast, what) => { try { navigator.clipboard.writeText(t); toast && toast(`Copied ${what}`); } catch (e) { toast && toast("Copy is not available here"); } };
 /* Priority in the contract's provisions table: drag the row, or double-click the number to type a new position */
 /* A select that looks like the other editable cells until it is clicked */
-function SelCell({ value, options, label = (x) => x, onSave, miss, placeholder = "Select" }) {
+/* Dropdown cell that also takes typing (Design System 3.0 table cell, dropdown focus state 5832:130216).
+   Tapping opens the list right away with the cursor in the field; typing filters it; a value that is not in the list can still be added. */
+function ComboCell({ value, options, onSave, miss, placeholder = "Select option", check, display, allowNew = true, newLabel = (v) => `Add "${v}"` }) {
+  const [open, setOpen] = useState(false), [q, setQ] = useState(""), [typed, setTyped] = useState(false), [hi, setHi] = useState(0), [err, setErr] = useState(""), [pos, setPos] = useState(null);
+  const wrap = useRef(null), inp = useRef(null);
+  const norm = (x) => String(x || "").trim().toUpperCase();
+  /* the full list shows as soon as the field opens; it filters once the user types */
+  const list = options.filter(([v, l]) => !typed || !q.trim() || (v + " " + l).toLowerCase().includes(q.trim().toLowerCase()));
+  const exact = options.some(([v]) => norm(v) === norm(q));
+  const canAdd = allowNew && typed && q.trim() && !exact && !(check && check(q.trim()));
+  const items = [...list.map(([v, l]) => ({ v, l })), ...(canAdd ? [{ v: q.trim(), l: newLabel(q.trim().toUpperCase()), isNew: true }] : [])];
+  const place = () => { const r = wrap.current && wrap.current.getBoundingClientRect(); if (r) setPos({ left: r.left, top: r.bottom + 4, width: Math.max(r.width, 260), up: r.bottom + 260 > window.innerHeight ? r.top - 4 : null }); };
+  const start = () => { setQ(value || ""); setTyped(false); const ix = options.findIndex(([v]) => norm(v) === norm(value)); setHi(ix > 0 ? ix : 0); setErr(""); setOpen(true); place(); setTimeout(() => inp.current && inp.current.select(), 0); };
+  const close = () => { setOpen(false); setErr(""); };
+  const pick = (v) => { const e = check ? check(v) : ""; if (e) { setErr(e); return; } close(); if (norm(v) !== norm(value)) onSave(String(v).trim().toUpperCase()); };
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDoc = (e) => { if (wrap.current && !wrap.current.contains(e.target) && !(e.target.closest && e.target.closest(".cb-menu"))) close(); };
+    const onScroll = (e) => { if (!(e.target.closest && e.target.closest(".cb-menu"))) place(); };
+    document.addEventListener("mousedown", onDoc); window.addEventListener("scroll", onScroll, true); window.addEventListener("resize", place);
+    return () => { document.removeEventListener("mousedown", onDoc); window.removeEventListener("scroll", onScroll, true); window.removeEventListener("resize", place); };
+  }, [open]); // eslint-disable-line
+  const key = (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => Math.min(items.length - 1, h + 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setHi((h) => Math.max(0, h - 1)); }
+    else if (e.key === "Enter") { e.preventDefault(); const it = items[hi]; if (it) pick(it.v); else if (q.trim() && allowNew) pick(q); }
+    else if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "Tab") close();
+  };
+  const listId = useMemo(() => "cb-" + Math.random().toString(36).slice(2), []);
+  return (
+    <span ref={wrap} className={"ecw" + (open ? " on" : "") + (err ? " err" : "")}>
+      <button type="button" className={"ecell sel" + (miss ? " miss" : "")} onClick={start} tabIndex={open ? -1 : 0} aria-hidden={open || undefined} aria-haspopup="listbox">{value ? display || <span>{value}</span> : <span className="muted">{placeholder}</span>}<ChevronDown size={14} className="ecell-i" /></button>
+      {open && <>
+        <input ref={inp} className="ecw-in sel" role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list" aria-activedescendant={items[hi] ? listId + "-" + hi : undefined}
+          placeholder={placeholder} value={q} autoComplete="off" onChange={(e) => { setQ(e.target.value); setTyped(true); setHi(0); setErr(""); }} onKeyDown={key} aria-label="Type or pick a code" />
+        <ChevronDown size={14} className="ecw-chev up" aria-hidden="true" />
+        {err && <span className="ecell-err" role="alert">{err}</span>}
+        {pos && <div className="cb-menu" id={listId} role="listbox" ref={(el) => { if (el && !typed) { const c = el.querySelector(".cb-opt.cur"); if (c && el.dataset.s !== "1") { el.dataset.s = "1"; c.scrollIntoView({ block: "nearest" }); } } }} style={{ position: "fixed", left: pos.left, width: pos.width, ...(pos.up != null ? { bottom: window.innerHeight - pos.up } : { top: pos.top }) }}>
+          {items.map((it, i) => (
+            <div key={it.v + (it.isNew ? "+" : "")} id={listId + "-" + i} role="option" aria-selected={i === hi} className={"cb-opt" + (i === hi ? " hi" : "") + (norm(it.v) === norm(value) ? " cur" : "") + (it.isNew ? " add" : "")}
+              onMouseEnter={() => setHi(i)} onMouseDown={(e) => { e.preventDefault(); pick(it.v); }}>
+              {it.isNew ? <><Plus size={14} />{it.l}</> : <><span className="mono b">{it.v}</span><span className="cb-l">{String(it.l) === String(it.v) ? "" : String(it.l).replace(it.v + " · ", "")}</span>{norm(it.v) === norm(value) && <Check size={14} className="cb-ck" />}</>}
+            </div>
+          ))}
+          {!items.length && <div className="cb-empty">No matching codes</div>}
+        </div>}
+      </>}
+    </span>
+  );
+}
+function SelCell({ value, options, label = (x) => x, onSave, miss, placeholder = "Select", render }) {
   const [edit, setEdit] = useState(false);
   return (
     <span className={"ecw" + (edit ? " on" : "")}>
-      <button type="button" className={"ecell sel" + (miss ? " miss" : "")} aria-invalid={miss || undefined} title={value ? label(value) : placeholder} onClick={() => setEdit(true)} tabIndex={edit ? -1 : 0} aria-hidden={edit || undefined}><span>{value ? label(value) : placeholder}</span><ChevronDown size={14} className="ecell-i" /></button>
+      <button type="button" className={"ecell sel" + (miss ? " miss" : "")} aria-invalid={miss || undefined} title={value ? label(value) : placeholder} onClick={() => setEdit(true)} tabIndex={edit ? -1 : 0} aria-hidden={edit || undefined}>{value && render ? render(value) : <span>{value ? label(value) : placeholder}</span>}<ChevronDown size={14} className="ecell-i" /></button>
       {edit && <ChevronDown size={14} className="ecw-chev" aria-hidden="true" />}
       {edit && <select className="ecw-in sel" autoFocus value={value || ""} aria-label="Edit value" onChange={(e) => { setEdit(false); if (e.target.value && e.target.value !== value) onSave(e.target.value); }} onBlur={() => setEdit(false)} onKeyDown={(e) => { if (e.key === "Escape") setEdit(false); }}>{!value && <option value="">{placeholder}</option>}{options.map((o) => <option key={o} value={o}>{label(o)}</option>)}</select>}
     </span>
@@ -2858,8 +2923,9 @@ const RVUS = [
   { cpt: "97530", desc: "Therapeutic activities", work: 0.44, pe: 0.62, mp: 0.01, mppr: true },
   { cpt: "97750", desc: "Physical performance test (FCE)", work: 0.45, pe: 0.53, mp: 0.02, mppr: true },
 ].map((r) => { const total = r2(r.work + r.pe + r.mp); return { ...r, total, share: r.pe / total, amount: r.status === "Bundled" ? 0 : r2(total * RVU_CF) }; });
-const RVU_COLS = [["cpt", "CPT"], ["desc", "Description"], ["work", "Work RVU"], ["pe", "PE RVU"], ["mp", "MP RVU"], ["total", "Total RVU"], ["share", "PE share"], ["amount", "National amount"], ["mppr", "MPPR"], ["used", "Used by"]];
-const RVU_RIGHT = { work: 1, pe: 1, mp: 1, total: 1, share: 1, amount: 1 };
+const RVU_COLS = [["cpt", "CPT"], ["desc", "Description"], ["payer", "Payer"], ["work", "Work"], ["pe", "PE"], ["mp", "MP"], ["total", "Total"], ["share", "PE share"], ["cf", "Factor"], ["amount", "Amount"], ["mppr", "MPPR"], ["used", "Used by"]];
+const RVU_RIGHT = { work: 1, pe: 1, mp: 1, total: 1, share: 1, cf: 1, amount: 1 };
+const RVU_TIPS = { work: "Work RVU", pe: "Practice expense RVU", mp: "Malpractice RVU", total: "Total RVU", share: "Practice expense share of the total RVU", cf: "Conversion factor", amount: "Total RVU times the conversion factor" };
 function rvuUsedBy(rv, contracts) {
   return contracts.filter((c) => {
     const pePrv = (c.terms || []).some((t) => /practice-expense|MPPR/i.test(`${t.summary} ${t.then}`));
@@ -2977,50 +3043,90 @@ function RvuUploadModal({ current, onClose, onPublish }) {
   );
 }
 
+/* RVUs page. Medicare (CMS) codes plus payers that publish their own RVU-based rates (for example a state workers' comp
+   schedule). Two views: Medicare (default) and Non Medicare. New lines can be added by hand and edited in the table. */
+const MED_PAYER = "Medicare (CMS)";
+const isMed = (r) => !r.payer || r.payer === MED_PAYER;
+const rvuDerive = (r) => { const total = r2((Number(r.work) || 0) + (Number(r.pe) || 0) + (Number(r.mp) || 0)); const cf = isMed(r) ? RVU_CF : Number(r.cf) || RVU_CF; return { ...r, total, share: total ? (Number(r.pe) || 0) / total : 0, amount: r.status === "Bundled" ? 0 : r2(total * cf), cf }; };
+const NON_MED_RVUS = [
+  { cpt: "97110", desc: "Therapeutic exercise", work: 0.45, pe: 0.43, mp: 0.01, mppr: true, payer: "Lakeshore Casualty", cf: 58.25, note: "MA workers' comp fee schedule" },
+  { cpt: "97140", desc: "Manual therapy", work: 0.43, pe: 0.40, mp: 0.01, mppr: true, payer: "Lakeshore Casualty", cf: 58.25, note: "MA workers' comp fee schedule" },
+  { cpt: "97530", desc: "Therapeutic activities", work: 0.44, pe: 0.62, mp: 0.01, mppr: true, payer: "Lakeshore Casualty", cf: 58.25, note: "MA workers' comp fee schedule" },
+  { cpt: "97750", desc: "Physical performance test (FCE)", work: 0.45, pe: 0.53, mp: 0.02, mppr: false, payer: "Lakeshore Casualty", cf: 58.25, note: "MA workers' comp fee schedule" },
+  { cpt: "97110", desc: "Therapeutic exercise", work: 0.45, pe: 0.43, mp: 0.01, mppr: true, payer: "Keystone Health Partners", cf: 26.10, note: "CT Medicaid RBRVS" },
+  { cpt: "97112", desc: "Neuromuscular re-education", work: 0.50, pe: 0.48, mp: 0.01, mppr: true, payer: "Keystone Health Partners", cf: 26.10, note: "CT Medicaid RBRVS" },
+].map((r) => rvuDerive(r));
+/* codes the demo knows: the CMS file plus the charge master and code names, each with its description */
+const KNOWN_CPTS = (() => { const m = {}; RVUS.forEach((r) => { m[r.cpt] = r.desc; }); Object.keys(CHARGE_MASTER).forEach((c) => { if (!m[c]) m[c] = CPT[c] || ""; }); Object.entries(CPT).forEach(([c, d]) => { if (!m[c]) m[c] = d; }); return Object.entries(m).sort(([a], [b]) => a.localeCompare(b)).map(([c, d]) => [c, d ? `${c} · ${d}` : c]); })();
+const mpprLabel = (r) => (r.mppr == null ? "" : r.mppr ? "Eligible" : r.status || "Not eligible");
+const mpprChip = (l) => (l === "Eligible" ? <Chip tone="teal">Eligible</Chip> : <Chip>{l}</Chip>);
+const RVU_KEY = (r) => (r.id || r.cpt + "|" + (r.payer || MED_PAYER));
 function RvuPage({ contracts, toast, rvu, setRvu }) {
   const [upOpen, setUpOpen] = useState(false);
-  const RVUS_NOW = rvu.rows;
+  const ALL = rvu.rows.map((r) => (r.payer ? r : { ...r, payer: MED_PAYER }));
+  const [view, setView] = useState("med");
   const [q, setQ] = useState("");
   const [cols, setCols] = useState(() => Object.fromEntries(RVU_COLS.map(([k]) => [k, true])));
   const [selected, setSelected] = useState({});
-  const used = Object.fromEntries(RVUS_NOW.map((r) => [r.cpt, rvuUsedBy(r, contracts)]));
-  let rows = RVUS_NOW;
-  if (q) rows = rows.filter((r) => (r.cpt + " " + r.desc).toLowerCase().includes(q.toLowerCase()));
-  const vcols = RVU_COLS.filter(([k]) => cols[k]);
-  const n2 = (v) => v.toFixed(2);
-  const plain = { cpt: (r) => r.cpt, desc: (r) => r.desc, work: (r) => n2(r.work), pe: (r) => n2(r.pe), mp: (r) => n2(r.mp), total: (r) => n2(r.total), share: (r) => (r.share * 100).toFixed(1) + "%", amount: (r) => fmt(r.amount), mppr: (r) => (r.mppr ? "Eligible" : r.status || "Not eligible"), used: (r) => used[r.cpt].map((c) => c.number).join(", ") };
+  const usedOf = (r) => (isMed(r) ? rvuUsedBy(r, contracts) : contracts.filter((c) => c.masterPayer === r.payer && (c.rows || []).some((x) => x.cpt === r.cpt || x.cpt === "All PT codes")));
+  /* one table; the views only filter it */
+  let rows = view === "all" ? ALL : ALL.filter((r) => (view === "med" ? isMed(r) : !isMed(r)));
+  if (q) rows = rows.filter((r) => (r.cpt + " " + r.desc + " " + r.payer).toLowerCase().includes(q.toLowerCase()));
+  const vcols = RVU_COLS.filter(([k]) => cols[k] && !(k === "cf" && view === "med")); /* Medicare uses the one CMS conversion factor, so that column only shows for other payers */
+  const n2 = (v) => (v == null || v === "" ? "" : Number(v).toFixed(2));
+  const payers = [MED_PAYER, ...new Set(contracts.map((c) => c.masterPayer))];
+  const setRow = (key, patch, label) => { setRvu({ ...rvu, rows: rvu.rows.map((r) => (RVU_KEY(r) === key ? rvuDerive({ ...r, ...patch }) : r)) }); if (label) toast(`${label} updated`); };
+  const addRow = () => {
+    const id = "m" + Date.now();
+    const r = rvuDerive({ id, manual: true, cpt: "", desc: "", work: "", pe: "", mp: "", mppr: null, status: "", payer: view === "non" ? payers.find((p) => p !== MED_PAYER) || "" : MED_PAYER, cf: RVU_CF });
+    setRvu({ ...rvu, rows: [r, ...rvu.rows] }); setQ("");
+    setTimeout(() => { const el = document.querySelector(`[data-rvu="${id}"] .ecell`); if (el) el.click(); }, 60);
+  };
+  const delRow = (key) => { setRvu({ ...rvu, rows: rvu.rows.filter((r) => RVU_KEY(r) !== key) }); toast("Line removed"); };
+  const plain = { cpt: (r) => r.cpt, desc: (r) => r.desc, payer: (r) => r.payer, work: (r) => n2(r.work), pe: (r) => n2(r.pe), mp: (r) => n2(r.mp), total: (r) => n2(r.total), share: (r) => (r.share * 100).toFixed(1) + "%", cf: (r) => n2(r.cf), amount: (r) => fmt(r.amount), mppr: (r) => mpprLabel(r) || "Not set", used: (r) => usedOf(r).map((c) => c.number).join("; ") };
+  const num = (r, k, label) => r.manual ? <SheetCell type="decimal" miss={r[k] === "" || r[k] == null} value={r[k] === "" || r[k] == null ? "" : String(r[k])} onSave={(v) => setRow(RVU_KEY(r), { [k]: Number(v) })} display={r[k] === "" || r[k] == null ? <span className="muted">-</span> : n2(r[k])} /> : n2(r[k]);
   const cell = {
     ...plain,
-    cpt: (r) => <span className="mono b">{r.cpt}</span>,
+    cpt: (r) => r.manual ? <ComboCell options={KNOWN_CPTS} miss={!r.cpt} value={r.cpt} placeholder="Select code" display={<span className="mono b">{r.cpt}</span>} check={(v) => (/^(\d{5}|[A-Z]\d{4})$/i.test(String(v).trim()) ? "" : "Enter a 5-character code, like 97110")} onSave={(v) => { const k = RVUS.find((x) => x.cpt === v); const blank = (f) => r[f] === "" || r[f] == null;
+                      setRow(RVU_KEY(r), { cpt: v, desc: r.desc || (k && k.desc) || CPT[v] || "", ...(k ? { ...(blank("work") ? { work: k.work } : {}), ...(blank("pe") ? { pe: k.pe } : {}), ...(blank("mp") ? { mp: k.mp } : {}), ...(r.mppr == null ? { mppr: !!k.mppr, status: k.status || "" } : {}) } : {}) });
+                      if (k) toast(`Filled ${v} from the CMS ${rvu.year} file: description, RVUs and MPPR. You can change any of them.`); }} /> : <span className="mono b">{r.cpt}</span>,
+    desc: (r) => r.manual ? <SheetCell value={r.desc} onSave={(v) => setRow(RVU_KEY(r), { desc: v })} display={r.desc ? <span className="ctd-tx" title={r.desc}>{r.desc}</span> : <span className="muted">Add description</span>} /> : <span title={r.desc + (r.note ? " · " + r.note : "")}>{r.desc}</span>,
+    payer: (r) => r.manual ? <SelCell miss={!r.payer} value={r.payer} options={payers} onSave={(v) => setRow(RVU_KEY(r), { payer: v })} /> : <span className="rvu-payer" title={r.note ? r.payer + ": " + r.note : undefined}>{r.payer}</span>,
+    work: (r) => num(r, "work"), pe: (r) => num(r, "pe"), mp: (r) => num(r, "mp"),
+    cf: (r) => r.manual && !isMed(r) ? <SheetCell type="decimal" value={String(r.cf)} onSave={(v) => setRow(RVU_KEY(r), { cf: Number(v) })} display={n2(r.cf)} /> : <span title={isMed(r) ? "CMS conversion factor" : "Payer conversion factor"}>{n2(r.cf)}</span>,
     amount: (r) => <span className="mono">{fmt(r.amount)}</span>,
-    mppr: (r) => (r.mppr ? <Chip tone="teal">Eligible</Chip> : <Chip>{r.status || "Not eligible"}</Chip>),
-    used: (r) => { const u = used[r.cpt]; return u.length ? <span className="nowrap" title={u.map((c) => `${c.number}, ${c.masterPayer}`).join("\n")}>{u[0].number}{u.length > 1 ? <span className="muted"> +{u.length - 1}</span> : null}</span> : <span className="muted">None</span>; },
+    mppr: (r) => r.manual ? <SelCell miss={r.mppr == null} value={mpprLabel(r)} options={["Eligible", "Not eligible", "Bundled"]} render={mpprChip} onSave={(v) => setRow(RVU_KEY(r), { mppr: v === "Eligible", status: v === "Bundled" ? "Bundled" : "" })} /> : mpprChip(mpprLabel(r)),
+    used: (r) => { const u = usedOf(r); return u.length ? <span className="nowrap" title={u.map((c) => `${c.number}, ${c.masterPayer}`).join("\n")}>{u[0].number}{u.length > 1 ? <span className="muted"> +{u.length - 1}</span> : null}</span> : <span className="muted">Not used</span>; },
   };
-  const nSel = rows.filter((r) => selected[r.cpt]).length;
+  const nSel = rows.filter((r) => selected[RVU_KEY(r)]).length;
   const allOn = rows.length > 0 && nSel === rows.length;
-  const exportCsv = () => { const pick = rows.filter((r) => selected[r.cpt]); downloadCsv(`medicare_rvus_${rvu.year}.csv`, vcols.map(([, l]) => l), pick.map((r) => vcols.map(([k]) => plain[k](r)))); toast(`Exported ${pick.length} code${pick.length === 1 ? "" : "s"} to medicare_rvus_${rvu.year}.csv`); };
+  const exportCsv = () => { const pick = rows.filter((r) => selected[RVU_KEY(r)]); downloadCsv(`rvus_${view === "med" ? "medicare" : view === "non" ? "non_medicare" : "all"}_${rvu.year}.csv`, vcols.map(([, l]) => l), pick.map((r) => vcols.map(([k]) => plain[k](r)))); toast(`Exported ${pick.length} code${pick.length === 1 ? "" : "s"}`); };
+  const views = [{ k: "all", label: `All (${ALL.length})` }, { k: "med", label: `Medicare (${ALL.filter(isMed).length})` }, { k: "non", label: `Non Medicare (${ALL.filter((r) => !isMed(r)).length})` }];
+  const editable = { cpt: 1, desc: 1, payer: 1, work: 1, pe: 1, mp: 1, cf: 1, mppr: 1 };
   return (
     <div className="page fillpage tp">
-      <TableHeaderBar title="Medicare RVUs" viewLabel={`All codes (${RVUS_NOW.length})`} action={<div className="sbtn"><button className="sbtn-main" onClick={() => setUpOpen(true)}><Upload size={16} />Upload RVU file</button></div>} filterOn={false} onFilter={() => toast("Filters are not part of this demo")}
+      <TableHeaderBar title="RVUs" views={views} view={view} onView={(k) => { setView(k); setSelected({}); }}
+        action={<div className="rvu-acts"><DsBtn kind="secondary" prefix={<Plus size={16} />} onClick={addRow}>Add</DsBtn><div className="sbtn"><button className="sbtn-main" onClick={() => setUpOpen(true)}><Upload size={16} />Upload RVU file</button></div></div>}
         config={<ColumnsConfig defs={RVU_COLS} cols={cols} setCols={setCols} />} />
       <div className="tblwrap fill">
         <table className="gtbl rvut">
           <thead><tr>
-            <th className="sel"><input type="checkbox" aria-label="Select all codes" ref={(el) => { if (el) el.indeterminate = nSel > 0 && !allOn; }} checked={allOn} disabled={!rows.length} onChange={() => setSelected(allOn ? {} : Object.fromEntries(rows.map((r) => [r.cpt, true])))} /></th>
-            {vcols.map(([k, l]) => <th key={k} className={RVU_RIGHT[k] ? "r" : ""}>{l}</th>)}
+            <th className="sel"><input type="checkbox" aria-label="Select all codes" ref={(el) => { if (el) el.indeterminate = nSel > 0 && !allOn; }} checked={allOn} disabled={!rows.length} onChange={() => setSelected(allOn ? {} : Object.fromEntries(rows.map((r) => [RVU_KEY(r), true])))} /></th>
+            {vcols.map(([k, l]) => <th key={k} className={(RVU_RIGHT[k] ? "r" : "") + (k === "desc" ? " rvu-desc-h" : "")} title={RVU_TIPS[k]}>{l}</th>)}
           </tr></thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.cpt}>
-                <td className="sel"><input type="checkbox" aria-label={"Select " + r.cpt} checked={!!selected[r.cpt]} onChange={(e) => setSelected({ ...selected, [r.cpt]: e.target.checked })} /></td>
-                {vcols.map(([k]) => <td key={k} className={(RVU_RIGHT[k] ? "r mono" : "") + (k === "desc" ? " rvu-desc" : "")}>{cell[k](r)}</td>)}
+              <tr key={RVU_KEY(r)} data-rvu={r.id || undefined} className={r.manual ? "rvu-new" : ""}>
+                <td className="sel"><input type="checkbox" aria-label={"Select " + (r.cpt || "new line")} checked={!!selected[RVU_KEY(r)]} onChange={(e) => setSelected({ ...selected, [RVU_KEY(r)]: e.target.checked })} /></td>
+                {vcols.map(([k], ki) => <td key={k} className={(RVU_RIGHT[k] ? "r mono" : "") + (k === "desc" ? " rvu-desc" : "") + (r.manual && editable[k] ? " ec" : "") + (ki === vcols.length - 1 && r.manual ? " rowact-td" : "")}>{cell[k](r)}
+                  {ki === vcols.length - 1 && r.manual && <RowActions actions={[{ label: "Remove line", Icon: Trash2, onClick: () => delRow(RVU_KEY(r)) }]} />}</td>)}
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={vcols.length + 1} className="empty">No codes match.</td></tr>}
+            {!rows.length && <tr><td colSpan={vcols.length + 1} className="empty">{view === "non" ? "No non-Medicare rates yet. Add a line to enter one." : "No codes match."}</td></tr>}
           </tbody>
         </table>
       </div>
-      {upOpen && <RvuUploadModal current={rvu} onClose={() => setUpOpen(false)} onPublish={(year, rows, name) => { setUpOpen(false); setRvu({ year, rows, source: name + ", uploaded today" }); setSelected({}); toast(`Published CY ${year} RVUs: ${rows.length} codes from ${name}`); }} />}
+      {upOpen && <RvuUploadModal current={rvu} onClose={() => setUpOpen(false)} onPublish={(year, up, name) => { setUpOpen(false); setRvu({ year, rows: [...up.map((r) => ({ ...r, payer: MED_PAYER })), ...rvu.rows.filter((r) => !isMed(r))], source: name + ", uploaded today" }); setSelected({}); toast(`Published CY ${year} RVUs: ${up.length} codes from ${name}`); }} />}
       <BulkActionsBar count={nSel} onDeselect={() => setSelected({})} icons={[{ label: "Export selected codes (CSV)", Icon: Download, onClick: exportCsv }]} />
     </div>
   );
@@ -3499,7 +3605,8 @@ function repriceEob(eob, c) {
 function chainForSheet(rules, c, eob) {
   const d = { plan: eob.plan, group: eob.group, cq: eob.cq, dos: eob.dos, lines: eob.lines };
   const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan && (!x.cpt || x.cpt === "All PT codes" || x.cpt === "n/a"));
-  const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
+  let uid = 0;
+  const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ uid: uid++, li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
   let st = { units, visit: flatRow ? flatRow.flat : null, extra: 0 };
   const lineAmts = (s) => d.lines.map((_, li) => (s.visit != null ? null : r2(s.units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0))));
   const total = (s) => r2((s.visit != null ? s.visit : s.units.reduce((a, u) => a + u.rate, 0)) + s.extra);
@@ -3511,12 +3618,12 @@ function chainForSheet(rules, c, eob) {
     const inDates = (!r.start || d.dos >= r.start) && (!r.end || d.dos <= r.end);
     if (met && !inDates) return { r, met: false, checks, why: `Not in effect on ${ctDate(d.dos)} (effective ${r.start ? ctDate(r.start) : "contract start"} to ${r.end ? ctDate(r.end) : "contract end"})` };
     if (!met) return { r, met, checks };
-    const out = applyStep(st, r, d); st = out.s;
-    return { r, met, checks, how: out.how, lines: lineAmts(st), total: total(st), extra: st.extra, visit: st.visit };
+    const prevSt = st; const out = applyStep(st, r, d); st = out.s;
+    return { r, met, checks, how: out.how, lines: lineAmts(st), total: total(st), extra: st.extra, visit: st.visit, before: total(prevSt), ub: prevSt.units.map((u) => ({ ...u })), ua: st.units.map((u) => ({ ...u })) };
   });
   const last = [...steps].reverse().find((x) => x.met) || start;
   const paid = r2(d.lines.reduce((a, l) => a + l.paid, 0)), billed = r2(d.lines.reduce((a, l) => a + l.billed, 0));
-  return { d, steps, start, final: last.total, finalLines: last.lines || start.lines, paid, billed, variance: r2(last.total - paid) };
+  return { d, steps, start, startUnits: units.map((u) => ({ ...u })), final: last.total, finalLines: last.lines || start.lines, paid, billed, variance: r2(last.total - paid) };
 }
 function orderedRules(rule, c, scope) {
   const mine = { ...rule, title: rule.title || "Untitled provision", priority: rule.priority === "" ? "99" : rule.priority, isNew: true };
@@ -3527,34 +3634,127 @@ function orderedRules(rule, c, scope) {
 const COLS_AZ = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /* Calculation sheet columns. Only provisions that ran and change the amount get a column; the last one is the expected
    allowed, so there is no separate repeat of it. Skipped provisions are named in the formula bar of Expected allowed. */
+/* "Show our work": plain sentences for each step of the dry run, and the ranking used by unit limits and MPPR */
+function rankOf(step) {
+  if (!step || !step.ub) return null;
+  const k = step.r.calc.kind;
+  if (k === "units") {
+    const n = Number(step.r.calc.value) || 4;
+    const order = step.ub.map((u, i) => ({ ...u, i })).sort((a, b) => b.rate - a.rate);
+    return { kind: "units", n, rows: order.map((u, j) => ({ rank: j + 1, cpt: u.cpt, rate: r2(u.rate), kept: j < n })) };
+  }
+  if (k === "mppr") {
+    const pe = (c) => (RVUS.find((x) => x.cpt === c) || { pe: 0 }).pe;
+    const order = step.ub.map((u, i) => ({ ...u, i, after: step.ua[i] ? step.ua[i].rate : u.rate })).sort((a, b) => pe(b.cpt) - pe(a.cpt));
+    return { kind: "mppr", rows: order.map((u, j) => ({ rank: j + 1, cpt: u.cpt, pe: pe(u.cpt), rate: r2(u.rate), after: r2(u.after), full: j === 0 || u.cpt === "97010" })) };
+  }
+  return null;
+}
+function explainRun(res) {
+  /* when no provision changes the amount, one sentence says it all */
+  const moved = res.steps.filter((s) => s.met && s.r.calc.kind !== "appeal" && s.before != null && Math.abs(s.total - s.before) > 0.005);
+  if (!moved.length) {
+    const ran = res.steps.filter((s) => s.met && s.r.calc.kind !== "appeal");
+    const why = res.start.visit != null ? "the contract's visit rate, paid once for the visit whatever codes or units are billed" : "the contract rate times units";
+    const flat = ran.find((s) => s.r.calc.kind === "flat");
+    if (flat) return [`Expected allowed ${fmt(res.final)}: ${flat.r.title} pays the visit once, whatever codes or units are billed.`];
+    return [`Expected allowed ${fmt(res.final)}: ${why}.${ran.length ? ` ${ran.map((s) => s.r.title).join(" and ")} ${ran.length === 1 ? "applies but does" : "apply but do"} not change it.` : " No provision changes it."}`];
+  }
+  const out = [];
+  const nU = res.d.lines.reduce((a, l) => a + l.units, 0);
+  const short = (t) => t.replace(/ \(.*\)$/, "");
+  const dd = (x) => (x < 0 ? "−" : "+") + fmt(Math.abs(x));
+  out.push(res.start.visit != null ? `Starting amount ${fmt(res.start.total)}: the contract's visit rate.` : `Starting amount ${fmt(res.start.total)}: ${nU} units at their contract rates.`);
+  let prev = res.start.total;
+  res.steps.forEach((s) => {
+    if (!s.met || s.r.calc.kind === "appeal") return;
+    const before = s.before != null ? s.before : prev, after = s.total; prev = after;
+    const rk = rankOf(s);
+    if (rk && rk.kind === "units") {
+      const cut = rk.rows.filter((x) => !x.kept);
+      const grp = []; cut.forEach((x) => { const g = grp.find((y) => y.cpt === x.cpt); if (g) g.n++; else grp.push({ cpt: x.cpt, n: 1 }); });
+      const names = grp.map((g) => g.cpt + (g.n > 1 ? " ×" + g.n : "")).join(", ").replace(/, ([^,]*)$/, " and $1");
+      const ranks = cut.length === 1 ? `rank ${cut[0].rank}` : `ranks ${cut[0].rank}–${cut[cut.length - 1].rank}`;
+      out.push(cut.length ? `${short(s.r.title)} (${rk.n}): pays the ${rk.n} highest-paying units. ${names} (${ranks}) ${cut.length === 1 ? "is" : "are"} not paid: ${dd(after - before)}.` : `${short(s.r.title)} (${rk.n}): ${rk.rows.length} units billed, within the limit. No change.`);
+    } else if (rk && rk.kind === "mppr") {
+      const top = rk.rows[0], cut = rk.rows.filter((x) => !x.full);
+      out.push(`${short(s.r.title)}: ${top ? top.cpt + " has the highest PE RVU and is paid in full" : "nothing to reduce"}${cut.length ? `; the PE part of the other ${cut.length} unit${cut.length === 1 ? "" : "s"} is cut ${Number(s.r.calc.value) || 50}%` : ""}: ${dd(after - before)}.`);
+    } else out.push(`${short(s.r.title)}: ${s.how} ${before === after ? "No change." : dd(after - before) + "."}`);
+  });
+  const skipped = res.steps.filter((s) => !s.met && s.r.calc.kind !== "appeal");
+  if (skipped.length) out.push(`Did not apply: ${skipped.map((s) => short(s.r.title)).join(", ")}.`);
+  out.push(`Expected allowed ${fmt(res.final)}.`);
+  return out;
+}
+/* the EOB of a dry run is paid exactly the expected allowed, so the test only checks the logic */
+function eobAtExpected(eob, res, c) {
+  const fin = res.finalLines.some((x) => x == null) ? allocate(res.final, res.d.lines.map((l, i) => (res.start.lines[i] || l.billed))) : res.finalLines;
+  return { ...eob, lines: eob.lines.map((l, i) => { const p = r2(Math.max(0, fin[i] || 0)); return { ...l, paid: p, allowed: p, pr: 0, adj: splitAdj({ ...l, paid: p }, eob.cq, ptaPctOf(c)) }; }) };
+}
+function customEob(c, lines, cq) {
+  const spec = { n: 0, lines: lines.filter((l) => l.cpt && Number(l.units) > 0).map((l) => [l.cpt, Number(l.units)]), paid: 0, cq };
+  return { ...eobFromSpec(c, spec, "eob-custom-" + c.id), title: "Your example", note: "Procedures entered for this test", kind: "custom", own: true };
+}
+
 function sheetModel(res) {
   const ran = res.steps.filter((s) => s.met && s.r.calc.kind !== "appeal");
   const skipped = res.steps.filter((s) => !s.met && s.r.calc.kind !== "appeal");
+  const unitMode = res.start.visit == null && ran.some((s) => s.r.calc.kind === "units" || s.r.calc.kind === "mppr") && ran.every((s) => s.visit == null);
+  if (unitMode) {
+    /* one row per billed unit, ranked by contract rate, so the unit limit and MPPR read top to bottom */
+    const peOf = (cpt) => (RVUS.find((x) => x.cpt === cpt) || { pe: 0 }).pe;
+    const items = res.startUnits.slice().sort((a, b) => b.rate - a.rate || a.uid - b.uid).map((u, k) => ({ ...u, rank: k + 1 }));
+    const after = (s, u) => { const x = s.ua.find((v) => v.uid === u.uid); return x ? r2(x.rate) : null; };
+    const finalOf = (u) => { let v = r2(u.rate); ran.forEach((s) => { v = after(s, u); }); return v; };
+    const resultOf = (u) => {
+      const parts = [];
+      ran.forEach((s) => {
+        const before = s.ub.find((v) => v.uid === u.uid), aft = s.ua.find((v) => v.uid === u.uid);
+        if (!before) return;
+        if (s.r.calc.kind === "units") { if (!aft) parts.push(`Over the ${Number(s.r.calc.value) || 4}-unit limit`); }
+        else if (s.r.calc.kind === "mppr") { if (aft && Math.abs(aft.rate - before.rate) > 0.004) parts.push(`PE cut ${Number(s.r.calc.value) || 50}%`); else if (aft && before.rate > 0) parts.push("Highest PE, paid in full"); }
+        else if (aft && Math.abs(aft.rate - before.rate) > 0.004) parts.push(s.r.title);
+      });
+      return parts.join("; ") || "Paid";
+    };
+    const cols = [
+      { label: "Rank", num: true, line: (u) => u.rank, tot: "Total", how: "Units ranked by contract rate, highest first." },
+      { label: "CPT", line: (u) => u.cpt, tot: "", how: "Procedure code from the EOB, one row per unit billed." },
+      { label: "Contract rate", money: true, line: (u) => r2(u.rate), tot: res.start.total, how: "The contract rate for one unit, before any provision." },
+    ];
+    if (ran.some((s) => s.r.calc.kind === "mppr")) cols.push({ label: "PE RVU", line: (u) => peOf(u.cpt).toFixed(2), tot: "", how: "Practice-expense RVU, used by MPPR to pick the unit paid in full." });
+    ran.forEach((s, k) => { if (k < ran.length - 1) cols.push({ label: "After " + s.r.title.replace(/ \(.*\)$/, ""), step: s, isNew: s.r.isNew, money: true, line: (u) => after(s, u), tot: s.total, how: s.how }); });
+    cols.push({ label: "Expected allowed", money: true, line: (u) => finalOf(u), tot: res.final, how: "What each unit is expected to pay after the provisions." + (skipped.length ? ` Did not apply: ${skipped.map((x) => x.r.title).join(", ")}.` : "") });
+    cols.push({ label: "Result", line: (u) => resultOf(u), tot: "", how: "What the provisions did to each unit." });
+    return { cols, ran, items, unitMode };
+  }
+  const items = res.d.lines.map((l, li) => ({ ...l, li }));
   const cols = [
     { label: "CPT", line: (l) => l.cpt, tot: "Total", how: "Procedure code from the EOB." },
     { label: "Units", num: true, line: (l) => l.units, tot: res.d.lines.reduce((a, l) => a + l.units, 0), how: "Units billed, from the EOB." },
     { label: "Billed", money: true, line: (l) => l.billed, tot: res.billed, how: "Charges billed, from the EOB." },
-    { label: "Starting amount", money: true, line: (l, li) => res.start.lines[li], tot: res.start.total, how: res.start.visit != null ? `Contract visit rate, $${res.start.visit.toFixed(2)}, priced once for the visit.` : "Contract rate times units, before any provision." },
+    { label: "Starting amount", money: true, line: (l) => res.start.lines[l.li], tot: res.start.total, how: res.start.visit != null ? `Contract visit rate, $${res.start.visit.toFixed(2)}, priced once for the visit.` : "Contract rate times units, before any provision." },
   ];
   ran.forEach((s, k) => {
     const last = k === ran.length - 1;
-    cols.push({ label: last ? "Expected allowed" : "After " + s.r.title, step: s, isNew: s.r.isNew, money: true, line: (l, li) => (last ? res.finalLines[li] : s.lines[li]), tot: last ? res.final : s.total, how: `${last ? "After " + s.r.title + ". " : ""}${s.how}` + (last && skipped.length ? ` Skipped: ${skipped.map((x) => x.r.title + (x.why ? " (" + x.why.toLowerCase() + ")" : "")).join(", ")}.` : "") });
+    cols.push({ label: last ? "Expected allowed" : "After " + s.r.title.replace(/ \(.*\)$/, ""), step: s, isNew: s.r.isNew, money: true, line: (l) => (last ? res.finalLines[l.li] : s.lines[l.li]), tot: last ? res.final : s.total, how: `${last ? "After " + s.r.title + ". " : ""}${s.how}` + (last && skipped.length ? ` Did not apply: ${skipped.map((x) => x.r.title).join(", ")}.` : "") });
   });
-  if (!ran.length) cols.push({ label: "Expected allowed", money: true, line: (l, li) => res.finalLines[li], tot: res.final, how: "No provision changed the amount." + (skipped.length ? ` Skipped: ${skipped.map((x) => x.r.title).join(", ")}.` : "") });
-  cols.push({ label: "Paid (EOB)", money: true, line: (l) => l.paid, tot: res.paid, how: "What the payer paid, from the EOB." });
-  cols.push({ label: "Variance", money: true, variance: true, line: (l, li) => (res.finalLines[li] != null ? r2(res.finalLines[li] - l.paid) : ""), tot: res.variance, how: "Expected allowed minus paid. Positive means underpaid." });
-  return { cols, ran };
+  if (!ran.length) cols.push({ label: "Expected allowed", money: true, line: (l) => res.finalLines[l.li], tot: res.final, how: "No provision changed the amount." });
+  return { cols, ran, items, unitMode: false };
 }
 function sheetRows(res) {
-  const { cols } = sheetModel(res);
-  return { head: cols.map((c) => c.label), rows: res.d.lines.map((l, li) => cols.map((c) => c.line(l, li))), tot: cols.map((c) => c.tot) };
+  const { cols, items } = sheetModel(res);
+  return { head: cols.map((c) => c.label), rows: items.map((it) => cols.map((c) => c.line(it))), tot: cols.map((c) => c.tot) };
 }
-function downloadDryRunXlsx(res, eob, rule, c) {
-  const { head, rows, tot } = sheetRows(res);
+function downloadDryRunXlsx(res, eob, rule, c, rev) {
   const wb = XLSX.utils.book_new();
-  const calc = XLSX.utils.aoa_to_sheet([[`Dry run: ${rule.title || "Untitled provision"}`], [`${c.masterPayer}, ${c.number}. EOB ${eob.kind === "sample" ? "sample, " + eob.title.toLowerCase() : eob.title}. Claim ${eob.claimNo}, service date ${eob.dos}.`], [], head, ...rows.map((r) => r.map((v) => (v == null ? "visit level" : v))), tot, [], ["Result", res.variance > 0.005 ? "Underpaid" : res.variance < -0.005 ? "Overpaid" : "Paid as expected", "Variance", res.variance]]);
-  XLSX.utils.book_append_sheet(wb, calc, "Calculation");
-  const eobSheet = XLSX.utils.aoa_to_sheet([["Payer", eob.payer], ["Plan", eob.plan], ["Patient", eob.patient], ["Claim", eob.claimNo], ["Service date", eob.dos], ["Remittance date", eob.remitDate], ["Check / EFT", eob.check], [], ["CPT", "Units", "Billed", "Allowed", "Paid", "Adjustment", "Adjustment amount", "Patient responsibility"], ...eob.lines.map((l) => [l.cpt, l.units, l.billed, l.allowed, l.paid, l.adj.map((a) => `${a.code} ${a.amt.toFixed(2)}`).join("; "), r2(l.adj.reduce((a, x) => a + x.amt, 0)), l.pr])]);
+  const num = (v) => { if (typeof v !== "string") return v; const m = v.replace(/[$,]/g, "").replace("−", "-"); return /^[+-]?\d+(\.\d+)?$/.test(m) ? Number(m) : v; };
+  bookOf(res, rev).forEach((t, k) => {
+    const head = k === 0 ? [[`Dry run: ${rule.title || "Untitled provision"}`], [`${c.masterPayer}, ${c.number}. ${eob.kind === "custom" ? "Your example" : "Historic example, " + eob.title.toLowerCase()}. Service date ${eob.dos}.`], [], ["AI generated summary"], [aiSummary(res, rev)], []] : [];
+    const aoa = [...head, t.cols.map((x) => x[0]), ...t.rows.map((r) => r.cells.map(num))];
+    XLSX.utils.book_append_sheet(wb, xlSheet(aoa), t.name.slice(0, 31));
+  });
+  const eobSheet = XLSX.utils.aoa_to_sheet([["Payer", eob.payer], ["Plan", eob.plan], ["Patient", eob.patient], ["Claim", eob.claimNo], ["Service date", eob.dos], ["Remittance date", eob.remitDate], ["Check / EFT", eob.check], [], ["CPT", "Units", "Billed", "Allowed", "Paid", "Adjustments", "Adjustment total", "Patient responsibility"], ...eob.lines.map((l) => [l.cpt, l.units, l.billed, l.allowed, l.paid, l.adj.map((x) => `${x.code} ${x.amt.toFixed(2)}`).join("; "), r2(l.adj.reduce((x, y) => x + y.amt, 0)), l.pr])]);
   XLSX.utils.book_append_sheet(wb, eobSheet, "EOB");
   XLSX.writeFile(wb, `dry_run_${slug(c.masterPayer)}_${eob.claimNo}.xlsx`);
 }
@@ -3578,11 +3778,105 @@ function EobDoc({ eob }) {
     </div>
   );
 }
+/* ---------- The calculation as a workbook: one table per tab, the same tabs as the downloaded Excel ----------
+   Summary (the steps, answer first) · Lines (per procedure) · one tab per ranking provision (unit maximum, MPPR). */
+/* Short summary shown above the workbook (design pattern: Air's "AI Generated" box). In the prototype it is written from the calculation itself. */
+function aiSummary(res, rev) {
+  const ran = res.steps.filter((s) => s.met && s.r.calc.kind !== "appeal");
+  const d = r2(res.final - res.start.total);
+  const moved = ran.filter((s) => s.before != null && Math.abs(s.total - s.before) > 0.005);
+  if (!moved.length) {
+    const flat = ran.find((s) => s.r.calc.kind === "flat");
+    return flat ? `Expected allowed is ${fmt(res.final)}: the ${flat.r.title.replace(/ \(.*\)$/, "").toLowerCase()} pays the visit once, whatever codes or units are billed.` : `Expected allowed is ${fmt(res.final)}, the contract rate times units. No provision changes it.`;
+  }
+  const parts = moved.map((s) => {
+    const ch = r2(s.total - s.before), rk = rankOf(s);
+    if (rk && rk.kind === "units") { const cut = rk.rows.filter((x) => !x.kept); return `the ${rk.n}-unit maximum keeps the ${rk.n} highest-paying units and drops ${cut.length} (${cut.map((x) => x.cpt).join(", ")}), ${ch < 0 ? "−" : "+"}${fmt(Math.abs(ch))}`; }
+    if (rk && rk.kind === "mppr") { const n = rk.rows.filter((x) => !x.full).length; return `MPPR pays ${rk.rows[0] ? rk.rows[0].cpt : "the top unit"} in full and cuts the practice-expense part of ${n} other unit${n === 1 ? "" : "s"}, ${ch < 0 ? "−" : "+"}${fmt(Math.abs(ch))}`; }
+    return `${s.r.title.replace(/ \(.*\)$/, "").toLowerCase()} ${ch < 0 ? "lowers" : "raises"} it by ${fmt(Math.abs(ch))}`;
+  });
+  const order = parts.length > 1 ? `First ${parts[0]}; then ${parts.slice(1).join("; then ")}.` : `${parts[0].charAt(0).toUpperCase() + parts[0].slice(1)}.`;
+  const revTxt = rev != null && Math.abs(rev - res.final) >= 0.05 ? ` Run in the reverse order it would be ${fmt(rev)}, so the priority order matters.` : "";
+  return `Expected allowed is ${fmt(res.final)}, ${fmt(Math.abs(d))} ${d < 0 ? "less" : "more"} than the ${fmt(res.start.total)} starting amount. ${order}${revTxt}`;
+}
+function bookOf(res, rev) {
+  const tabs = [];
+  const exp = explainRun(res);
+  const stepSentence = (title) => exp.find((t) => t.startsWith(title + ":")) || "";
+  const ran = res.steps.filter((s) => s.met && s.r.calc.kind !== "appeal");
+  const skipped = res.steps.filter((s) => !s.met && s.r.calc.kind !== "appeal");
+  const rankTab = (s) => (s.r.calc.kind === "units" ? "units" : s.r.calc.kind === "mppr" ? "mppr" : null);
+  /* Lines: one row per procedure line */
+  const money = (v) => (v == null ? "visit" : v === "" ? "" : fmt(v));
+  const chg = (v) => (v === "" || v == null ? "" : v < 0 ? "−" + fmt(-v) : v > 0 ? "+" + fmt(v) : fmt(0));
+  const mid = ran.slice(0, -1);
+  const lcols = [["CPT", 0, "Procedure code from the EOB."], ["Units", 1, "Units billed."], ["Contract rate", 1, "Contract rate for one unit, from the fee schedule."], ["Starting amount", 1, res.start.visit != null ? "The contract visit rate, priced once for the visit." : "Contract rate times units, before any provision."],
+    ...mid.map((st) => ["After " + st.r.title, 1, st.how]), ["Expected allowed", 1, ran.length ? "After " + ran[ran.length - 1].r.title + ". " + ran[ran.length - 1].how : "No provision changed the amount."], ["Impact of Provisions", 1, "Expected allowed minus the starting amount."]];
+  const lrows = res.d.lines.map((l, li) => { const st0 = res.start.lines[li], fin = res.finalLines[li];
+    return { cells: [l.cpt, String(l.units), st0 != null && l.units ? fmt(r2(st0 / l.units)) : "visit", money(st0), ...mid.map((st) => money(st.lines ? st.lines[li] : null)), money(fin), st0 != null && fin != null ? chg(r2(fin - st0)) : ""] }; });
+  lrows.push({ cells: ["Total", String(res.d.lines.reduce((x, l) => x + l.units, 0)), "", fmt(res.start.total), ...mid.map((st) => fmt(st.total)), fmt(res.final), chg(r2(res.final - res.start.total))], cls: "tot" });
+  tabs.push({ key: "lines", name: "Lines", cols: lcols, rows: lrows });
+  /* ranking tabs */
+  ran.forEach((s) => {
+    const rk = rankOf(s); if (!rk) return;
+    if (rk.kind === "units") {
+      let run = 0;
+      const rows = rk.rows.map((x) => { if (x.kept) run = r2(run + x.rate); return { cells: [String(x.rank), x.cpt, fmt(x.rate), x.kept ? fmt(run) : "", x.kept ? "Paid" : "Over the limit"], cls: x.kept ? "" : "off", fx: x.kept ? `Rank ${x.rank}: ${x.cpt} at ${fmt(x.rate)} is within the top ${rk.n}, so it is paid. Running total ${fmt(run)}.` : `Rank ${x.rank}: ${x.cpt} is outside the top ${rk.n}, so it is not paid.` }; });
+      const all = r2(rk.rows.reduce((a, x) => a + x.rate, 0));
+      rows.push({ cells: ["", `Top ${rk.n} paid`, fmt(all), fmt(run), `−${fmt(r2(all - run))} vs all ${rk.rows.length}`], cls: "tot", fx: `All ${rk.rows.length} units would be ${fmt(all)}; the top ${rk.n} are ${fmt(run)}.` });
+      tabs.push({ key: "units", name: `${rk.n}-unit max`, cols: [["Rank"], ["CPT"], ["Contract rate", 1, "Contract rate for one unit, used to rank the units."], ["Running total", 1, "Sum of the paid units so far."], ["Result"]], rows });
+    } else {
+      const pct = Number(s.r.calc.value) || 50;
+      const rows = rk.rows.map((x) => ({ cells: [String(x.rank), x.cpt, x.pe.toFixed(2), fmt(x.rate), x.full ? "" : fmt(r2(x.rate - x.after)), fmt(x.after), x.full ? "Paid in full" : `PE cut ${pct}%`], cls: x.full ? "" : "", fx: x.full ? `Rank ${x.rank}: ${x.cpt} ${x.rank === 1 ? "has the highest practice-expense RVU" : "is not part of the reduction"}, so it is paid in full.` : `Rank ${x.rank}: ${x.cpt}'s practice-expense part is cut ${pct}%: ${fmt(x.rate)} becomes ${fmt(x.after)}.` }));
+      const b = r2(rk.rows.reduce((a, x) => a + x.rate, 0)), a2 = r2(rk.rows.reduce((a, x) => a + x.after, 0));
+      rows.push({ cells: ["", "Total", "", fmt(b), fmt(r2(b - a2)), fmt(a2), ""], cls: "tot", fx: `Before MPPR ${fmt(b)}, after ${fmt(a2)}.` });
+      tabs.push({ key: "mppr", name: "MPPR", cols: [["Rank"], ["CPT"], ["PE RVU", 1, "Practice-expense RVU, used to rank the units."], ["Before", 1], ["Reduction", 1], ["After", 1], ["Result"]], rows });
+    }
+  });
+  return tabs;
+}
+function CalcBook({ res, rev }) {
+  const tabs = bookOf(res, rev);
+  const summary = aiSummary(res, rev);
+  const [tab, setTab] = useState("lines");
+  const t0 = tabs[0], totRow = Math.max(0, t0.rows.findIndex((r) => r.cls === "tot")), expCol = Math.max(0, t0.cols.findIndex((x) => x[0] === "Expected allowed"));
+  const [sel, setSel] = useState({ r: totRow, c: expCol }); /* opens on the answer: the expected allowed total */
+  const T = tabs.find((t) => t.key === tab) || tabs[0];
+  const go = (k) => { setTab(k); const t = tabs.find((x) => x.key === k); const tr = t ? t.rows.findIndex((r) => r.cls === "tot") : -1; setSel({ r: tr >= 0 ? tr : 0, c: t ? t.cols.length - 1 : 0 }); };
+  const row = T.rows[sel.r] || T.rows[0], col = T.cols[sel.c] || T.cols[0];
+  const fx = (row && row.fx) || (col && col[2]) || "";
+  return (
+    <div className="xl xbook">
+      <div className="ai-sum"><div className="ai-sum-k"><Sparkles size={14} />AI Generated</div><div className="ai-sum-t">{summary}</div></div>
+      <div className="xl-fx"><span className="xl-ref">{COLS_AZ[sel.c]}{sel.r + 2}</span><span className="xl-fxi">fx</span><span className="xl-fxt" title={fx}>{fx}</span></div>
+      <div className="xl-wrap">
+        <table className={"xl-t xb-" + T.key}>
+          <thead><tr><th className="xl-c0" />{T.cols.map((_, i) => <th key={i} className={"xl-col" + (i === sel.c ? " on" : "")}>{COLS_AZ[i]}</th>)}</tr></thead>
+          <tbody>
+            <tr><td className="xl-c0">1</td>{T.cols.map(([h, r], i) => <td key={i} className={"xl-h" + (r ? " r" : "") + (i === sel.c ? " on" : "")} title={h}>{h}</td>)}</tr>
+            {T.rows.map((rw, ri) => (
+              <tr key={ri} className={(rw.cls === "tot" ? "xl-tot" : "") + (rw.cls === "off" ? " xl-off" : "") + (rw.cls === "muted" ? " xl-mut" : "")}>
+                <td className="xl-c0">{ri + 2}</td>
+                {rw.cells.map((v, ci) => (
+                  <td key={ci} className={(T.cols[ci] && T.cols[ci][1] ? "r" : "") + (ri === sel.r && ci === sel.c ? " sel" : "")} onClick={() => setSel({ r: ri, c: ci })}>
+                    {ci === 0 && rw.link && tabs.some((t) => t.key === rw.link) && rw.link !== tab ? <button type="button" className="xl-link" title="Open its tab" onClick={(e) => { e.stopPropagation(); go(rw.link); }}>{v}</button> : v}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="xl-tabs" role="tablist" aria-label="Sheets">{tabs.map((t) => <button key={t.key} type="button" role="tab" aria-selected={t.key === tab} className={"xl-tab" + (t.key === tab ? " on" : "")} onClick={() => go(t.key)}>{t.name}</button>)}</div>
+    </div>
+  );
+}
 function CalcSheet({ res }) {
-  const { cols } = sheetModel(res);
+  const { cols, items, unitMode } = sheetModel(res);
   const [selCol, setSelCol] = useState(cols.findIndex((c) => c.label === "Expected allowed"));
   const sel = cols[Math.min(selCol, cols.length - 1)] || cols[0];
-  const cell = (c, v) => (v === "" ? "" : v == null ? <span className="muted">visit</span> : c.money ? (c.variance ? <span className={v > 0.005 ? "neg" : v < -0.005 ? "pos" : ""}>{fmt(v)}</span> : fmt(v)) : v);
+  const cell = (c, v) => (v === "" ? "" : v == null ? <span className="muted">{unitMode ? "Not paid" : "visit"}</span> : c.money ? fmt(v) : v);
+  const cut = (it) => unitMode && cols[cols.length - 2].line(it) == null;
   return (
     <div className="xl">
       <div className="xl-fx"><span className="xl-ref">{COLS_AZ[selCol]}1</span><span className="xl-fxi">fx</span><span className="xl-fxt" title={sel.how}>{sel.how}</span></div>
@@ -3591,8 +3885,8 @@ function CalcSheet({ res }) {
           <thead><tr><th className="xl-c0" />{cols.map((_, i) => <th key={i} className={"xl-col" + (i === selCol ? " on" : "")} onClick={() => setSelCol(i)}>{COLS_AZ[i]}</th>)}</tr></thead>
           <tbody>
             <tr><td className="xl-c0">1</td>{cols.map((c, i) => <td key={i} className={"xl-h" + (i === selCol ? " on" : "") + (c.isNew ? " new" : "")} onClick={() => setSelCol(i)} title={c.step ? c.step.r.title : c.label}>{c.label}</td>)}</tr>
-            {res.d.lines.map((l, ri) => <tr key={ri}><td className="xl-c0">{ri + 2}</td>{cols.map((c, i) => <td key={i} className={(i >= 1 ? "r" : "") + (i === selCol ? " on" : "")} onClick={() => setSelCol(i)}>{cell(c, c.line(l, ri))}</td>)}</tr>)}
-            <tr className="xl-tot"><td className="xl-c0">{res.d.lines.length + 2}</td>{cols.map((c, i) => <td key={i} className={(i >= 1 ? "r" : "") + (i === selCol ? " on" : "")} onClick={() => setSelCol(i)}>{cell(c, c.tot)}</td>)}</tr>
+            {items.map((it, ri) => <tr key={ri} className={cut(it) ? "xl-cut" : ""}><td className="xl-c0">{ri + 2}</td>{cols.map((c, i) => <td key={i} className={(c.money || c.num ? "r" : "") + (c.label === "Result" ? " res" : "") + (i === selCol ? " on" : "")} onClick={() => setSelCol(i)}>{cell(c, c.line(it))}</td>)}</tr>)}
+            <tr className="xl-tot"><td className="xl-c0">{items.length + 2}</td>{cols.map((c, i) => <td key={i} className={(c.money || c.num ? "r" : "") + (i === selCol ? " on" : "")} onClick={() => setSelCol(i)}>{c.money ? fmt(c.tot) : c.tot}</td>)}</tr>
           </tbody>
         </table>
       </div>
@@ -3637,31 +3931,63 @@ function DryRunView({ rule, contract, noun, scope, setScope, eob, onClose, toast
 }
 function DryRunLauncher({ rule, contract, isProv, noun, onOpen, last, init }) {
   const opts = useMemo(() => eobOptionsFor(contract, "sample"), [contract && contract.id]);
-  const [pick, setPick] = useState(init && init.eob ? init.eob.id : "");
+  const [pick, setPick] = useState(init && init.eob && init.eob.kind !== "custom" ? init.eob.id : "");
+  const [source, setSource] = useState(init && init.eob && init.eob.kind === "custom" ? "custom" : "historic");
+  const seedLines = (o) => (o ? o.lines.map((l) => ({ cpt: l.cpt, units: l.units })) : [{ cpt: "97110", units: 2 }, { cpt: "97140", units: 1 }]);
+  const [lines, setLines] = useState(() => (init && init.eob && init.eob.kind === "custom" ? seedLines(init.eob) : seedLines(opts[0])));
+  const [cq, setCq] = useState(!!(init && init.eob && init.eob.kind === "custom" && init.eob.cq));
+  const [fromId, setFromId] = useState(init && init.eob && init.eob.fromId ? init.eob.fromId : "");
   useEffect(() => { if (!opts.some((o) => o.id === pick)) { const pref = rule.calc.kind === "mod" && opts.find((o) => o.cq); setPick(pref ? pref.id : opts[0] ? opts[0].id : ""); } }, [opts]); // eslint-disable-line
   const [scope, setScope] = useState(init ? init.scope : "one");
   if (!isProv) return <p className="muted">Dry runs for billing rules are not part of this demo.</p>;
   if (!contract) return <p className="muted">Choose a contract in Scope to dry run this provision.</p>;
-  const eob = opts.find((o) => o.id === pick);
+  const custom = (ls = lines, q = cq) => ({ ...customEob(contract, ls, q), fromId });
+  const eob = source === "custom" ? custom() : opts.find((o) => o.id === pick);
+  const rerun = (patch) => { if (!init) return; const s2 = { scope, eob, ...patch }; if (s2.eob && s2.eob.lines.length) onOpen(s2); };
+  const setL = (ls) => { setLines(ls); rerun({ eob: custom(ls) }); };
   return (
     <div className="dr">
-      <div className="bd-tl dr-scope" role="tablist" aria-label="Dry run scope">{[["one", `This ${noun}`], ["all", "All provisions"]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={scope === k} className={"bd-t" + (scope === k ? " on" : "")} onClick={() => { setScope(k); if (init && eob) onOpen({ scope: k, eob }); }}>{l}</button>)}</div>
-      <p className="dr-p">{scope === "one" ? `Test this ${noun} on its own against a sample EOB. You'll see the EOB next to the calculation sheet.` : "Test every active rule of this rule type against the entity, in the order the rule engine would run them."}</p>
-      <fieldset className="dr-rad"><legend className="dsf-l">Sample EOB</legend>
-        {opts.length > 0 && !opts[0].own && <p className="muted small dr-rp">No sample was built for {contract.masterPayer}, so these are paid at its current provisions.</p>}
-        {opts.map((o) => (
-          <label key={o.id} className={"dr-ro" + (pick === o.id ? " on" : "")}>
-            <input type="radio" name={"eob-" + contract.id} checked={pick === o.id} onChange={() => { setPick(o.id); if (init) onOpen({ scope, eob: o }); }} />
-            <span className="dr-rt"><span className="b">{o.title}{o.own && <span className="dr-own"> · {contract.masterPayer}</span>}</span><span className="muted small">{o.lines.map((l) => l.cpt + (l.units > 1 ? " ×" + l.units : "") + (o.cq ? " CQ" : "")).join(", ")}</span></span>
-          </label>
-        ))}
+      <div className="bd-tl dr-scope" role="tablist" aria-label="Dry run scope">{[["one", `This ${noun}`], ["all", "All provisions"]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={scope === k} className={"bd-t" + (scope === k ? " on" : "")} onClick={() => { setScope(k); rerun({ scope: k }); }}>{l}</button>)}</div>
+      <p className="dr-p">{scope === "one" ? `Test this ${noun} on its own. You'll see the EOB next to the calculation sheet.` : "Test every active rule of this rule type against the entity, in the order the rule engine would run them."}</p>
+      <fieldset className="dr-rad"><legend className="dsf-l">Example EOB</legend>
+        {opts.length > 0 && !opts[0].own && <p className="muted small dr-rp">No EOB on file for {contract.masterPayer}, so these use other contracts' procedures at {contract.masterPayer}'s rates.</p>}
+        {source === "custom" && (
+          <div className="dr-ro on dr-ro-own">
+            <span className="dr-rt grow">
+              <span className="dr-own-h"><span className="b">Your example{fromId && opts.find((o) => o.id === fromId) ? <span className="dr-own"> · from {opts.find((o) => o.id === fromId).title}</span> : null}</span><button className="link small" title="Go back to the historic EOB" onClick={() => { setSource("historic"); const o = opts.find((x) => x.id === fromId) || opts.find((x) => x.id === pick); if (o) { setPick(o.id); rerun({ eob: o }); } }}>Discard</button></span>
+              <span className="dr-own-ex">
+                {lines.map((l, i2) => (
+                  <span key={i2} className="dr-pl">
+                    <label className="dsf grow"><span className="sr-only">Procedure {i2 + 1}</span><span className="dsf-box"><select value={l.cpt} aria-label={"Procedure " + (i2 + 1)} onChange={(e) => setL(lines.map((x, k) => (k === i2 ? { ...x, cpt: e.target.value } : x)))}>{KNOWN_CPTS.map(([v, lab]) => <option key={v} value={v}>{lab}</option>)}</select><ChevronDown size={16} className="dsf-ic" /></span></label>
+                    <label className="dsf dr-u"><span className="sr-only">Units</span><span className="dsf-box"><input inputMode="numeric" aria-label={"Units for procedure " + (i2 + 1)} value={l.units} onChange={(e) => { const v = e.target.value.replace(/[^\d]/g, "").slice(0, 2); setL(lines.map((x, k) => (k === i2 ? { ...x, units: v === "" ? "" : Number(v) } : x))); }} /></span></label>
+                    <button className="icon" aria-label={"Remove procedure " + (i2 + 1)} disabled={lines.length === 1} onClick={() => setL(lines.filter((_, k) => k !== i2))}><Trash2 size={16} /></button>
+                  </span>
+                ))}
+                <span className="dr-own-ft"><DsBtn kind="tertiary" className="pe-add" prefix={<Plus size={16} />} onClick={() => setL([...lines, { cpt: "97110", units: 1 }])}>Procedure</DsBtn></span>
+                <label className="dr-cq"><input type="checkbox" checked={cq} onChange={(e) => { setCq(e.target.checked); rerun({ eob: custom(lines, e.target.checked) }); }} />Billed by an assistant (modifier CQ)</label>
+              </span>
+            </span>
+          </div>
+        )}
+        {opts.map((o) => {
+          const on = source === "historic" && pick === o.id;
+          return (
+            <div key={o.id} className={"dr-ro" + (on ? " on" : "")}>
+              <label className="dr-ro-l">
+                <input type="radio" name={"eob-" + contract.id} checked={on} onChange={() => { setSource("historic"); setPick(o.id); rerun({ eob: o }); }} />
+                <span className="dr-rt"><span className="b">{o.title}{o.own && <span className="dr-own"> · {contract.masterPayer}</span>}</span><span className="muted small">{o.lines.map((l) => l.cpt + (l.units > 1 ? " ×" + l.units : "") + (o.cq ? " CQ" : "")).join(", ")}</span></span>
+              </label>
+              {on && <button className="link small dr-edit" onClick={() => { const ls = seedLines(o); setLines(ls); setCq(!!o.cq); setFromId(o.id); setSource("custom"); rerun({ eob: custom(ls, !!o.cq) }); }}><Pencil size={13} />Edit procedures</button>}
+            </div>
+          );
+        })}
       </fieldset>
-      {!init && <DsBtn kind="primary" className="dr-run" disabled={!eob} prefix={<Play size={14} />} onClick={() => onOpen({ scope, eob })}>Run dry run</DsBtn>}
+      {!init && <DsBtn kind="primary" className="dr-run" disabled={!eob || !eob.lines.length} prefix={<Play size={14} />} onClick={() => onOpen({ scope, eob })}>Run dry run</DsBtn>}
       {last && !init && (
-        <div className={"drv-sum " + (last.variance > 0.005 ? "bad" : "ok")}>
+        <div className="drv-sum ok">
           <h4 className="drv-lt">Test complete</h4>
           <span>{last.text}</span>
-          {!init && <button className="link" onClick={() => onOpen(last.args)}>Open the dry run</button>}
+          <button className="link" onClick={() => onOpen(last.args)}>Open the dry run</button>
         </div>
       )}
     </div>
@@ -3796,13 +4122,13 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
           </section>
     );
   };
-  const runSummary = (r, args) => { const res = chainForSheet(orderedRules(r, c, args.scope), c, args.eob); const m = res.steps.find((s2) => s2.r.isNew); return { res, variance: res.variance, args, text: `${m && m.met ? "Matched" : "Did not match"} ${args.eob.title}. ${res.variance > 0.005 ? "Underpaid by " + fmt(res.variance) + "." : res.variance < -0.005 ? "Overpaid by " + fmt(-res.variance) + "." : "Paid as expected."}` }; };
+  const runSummary = (r, args) => { const res = chainForSheet(orderedRules(r, c, args.scope), c, args.eob); const m = res.steps.find((s2) => s2.r.isNew); return { res, variance: 0, args, eob: eobAtExpected(args.eob, res, c), text: `${m && m.met ? "Applied to" : "Did not apply to"} ${args.eob.kind === "custom" ? "your example" : args.eob.title}. Expected allowed ${fmt(res.final)}.` }; };
   const drvRule = drv ? rules.find((x) => x.id === drv.id) || cur : null;
   const drvSum = drv && c ? runSummary(drvRule, drv) : null;
   const pxCols = (collapsed) => { const W = bodyRef.current ? bodyRef.current.clientWidth : 1200; const nW = navOff ? 44 : 180, pW = panelW || 420; return collapsed ? `0px 0px ${W}px` : `${nW}px ${Math.max(0, W - nW - pW)}px ${pW}px`; };
-  const openDrv = (args) => { if (drv) { setDrv(args); return; } setPhase("collapse0"); requestAnimationFrame(() => requestAnimationFrame(() => setPhase("collapse"))); setTimeout(() => { setDrv(args); setPhase(null); }, 440); };
-  const closeDrv = () => { if (seedDry && onExitDry) { onExitDry(); return; } if (drv && drvSum) setLastRun({ ...lastRun, [drvRule.id]: { variance: drvSum.variance, args: drvSum.args, text: drvSum.text } }); setDrv(null); setPhase("expand0"); requestAnimationFrame(() => requestAnimationFrame(() => setPhase("expand1"))); setTimeout(() => setPhase(null), 420); };
-  const cols = phase === "collapse" || phase === "expand0" ? pxCols(true) : phase === "expand1" || phase === "collapse0" ? pxCols(false) : drv ? "minmax(0,1fr)" : [navOff ? "44px" : navNow + "px", "minmax(0,1fr)", panel ? panelW + "px" : null].filter(Boolean).join(" ");
+  const openDrv = (args) => { if (drv) { setDrv(args); return; } setDrv(args); setPhase("collapse0"); requestAnimationFrame(() => requestAnimationFrame(() => setPhase("collapse"))); setTimeout(() => setPhase(null), 440); };
+  const closeDrv = () => { if (seedDry && onExitDry) { onExitDry(); return; } if (phase) return; if (drv && drvSum) setLastRun({ ...lastRun, [drvRule.id]: { variance: 0, args: drvSum.args, text: drvSum.text } }); setPhase("expand0"); requestAnimationFrame(() => requestAnimationFrame(() => setPhase("expand1"))); setTimeout(() => { setDrv(null); setPhase(null); }, 420); };
+  const cols = phase === "collapse" || phase === "expand0" ? pxCols(true) : phase === "expand1" || phase === "collapse0" ? pxCols(false) : drv && !seedDry ? "minmax(0,1fr)" : drv ? "minmax(0,1fr)" : [navOff ? "44px" : navNow + "px", "minmax(0,1fr)", panel ? panelW + "px" : null].filter(Boolean).join(" ");
   return (
     <div className="bd pb">
       <div className="bd-top pn">
@@ -3817,7 +4143,7 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
         </div>}
       </div>
       <div ref={bodyRef} className={"bd-body pb-body" + (phase ? " anim" : "") + (phase === "collapse" || phase === "expand0" ? " folded" : "")} style={{ gridTemplateColumns: cols }}>
-        {drv ? null : navOff ? (
+        {drv && !phase ? null : navOff ? (
           <nav className="bd-rail" aria-label={`New ${noun}s, collapsed`}><button type="button" className="bd-rail-b" aria-label={`Show the list of new ${noun}s`} title="Show the list" onClick={() => setNavOff(false)}><PanelLeftOpen size={18} /></button></nav>
         ) : (
           <nav className="bd-nav pb-nav" aria-label={`New ${noun}s`}>
@@ -3833,7 +4159,7 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
             {step === "build" && <div className="clist-foot pb-foot"><button type="button" className="clist-add pb-add" onClick={add}><Plus size={16} />Add {isProv ? "provision" : "rule"}</button></div>}
           </nav>
         )}
-        {drv ? null : step === "review" ? (
+        {drv && !phase ? null : step === "review" ? (
           <main className="bd-main pb-main">
             <div className="pb-rv-h"><h2 className="pb-rv-t">{rules.length} {rules.length === 1 ? noun : noun + "s"} to submit</h2><span className="muted">{isProv ? "Contract provisions" : typeLabel}</span></div>
             {rules.map((r) => {
@@ -3881,16 +4207,15 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
               {panel === "json" && <pre className="pb-json">{json}</pre>}
               {panel === "test" && !drv && <DryRunLauncher key={cur.id + (c ? c.id : "")} rule={cur} contract={c} isProv={isProv} noun={noun} last={lastRun[cur.id]} onOpen={(args) => openDrv({ ...args, id: cur.id })} />}
               {panel === "test" && drv && drvSum && (
-                <div className="drs">
+                <div className={"drs" + (phase === "collapse0" || phase === "expand1" ? " narrow" : "") + (phase === "collapse0" ? " entering" : "") + (phase === "expand0" || phase === "expand1" ? " leaving" : "")}>
                   <div className="drs-c drs-l"><DryRunLauncher key={"run" + drv.id} init={drv} rule={drvRule} contract={c} isProv={isProv} noun={noun} last={drvSum} onOpen={(args) => setDrv({ ...args, id: drv.id })} /></div>
                   <section className="drs-c drs-eob" aria-label="EOB">
                     <div className="drv-ph"><span className="b">EOB</span></div>
-                    <div className="drv-pdf"><EobDoc eob={drv.eob} /></div>
+                    <div className="drv-pdf"><EobDoc eob={drvSum.eob} /></div>
                   </section>
                   <section className="drs-c drs-calc" aria-label="Calculation sheet">
-                    <div className="drv-ph"><span className="b">Calculation</span><span className={"drv-verdict " + (drvSum.variance > 0.005 ? "bad" : drvSum.variance < -0.005 ? "over" : "ok")}>{drvSum.variance > 0.005 ? "Underpaid " + fmt(drvSum.variance) : drvSum.variance < -0.005 ? "Overpaid " + fmt(-drvSum.variance) : "Paid as expected"}</span><span className="grow" /><DsBtn kind="secondary" prefix={<Download size={15} />} onClick={() => { downloadDryRunXlsx(drvSum.res, drv.eob, drvRule, c); toast("Downloaded the Excel output"); }}>Download Excel</DsBtn></div>
-                    <CalcSheet res={drvSum.res} />
-                    {drv.scope === "all" && (() => { const ran = sheetModel(drvSum.res).ran; if (ran.length < 2) return null; const rev = chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob); return Math.abs(rev.final - drvSum.res.final) >= 0.05 ? <div className="drv-order">Runs in priority order: {ran.map((s2) => s2.r.title.replace(/ \(.*\)$/, "")).join(", then ")}. In the reverse order: <b>{fmt(rev.final)}</b>.</div> : null; })()}
+                    <div className="drv-ph"><span className="b">Calculation</span><span className="grow" /><DsBtn kind="secondary" prefix={<Download size={15} />} onClick={() => { downloadDryRunXlsx(drvSum.res, drvSum.eob, drvRule, c, drv.scope === "all" && sheetModel(drvSum.res).ran.length >= 2 ? chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob).final : null); toast("Downloaded the Excel output"); }}>Download Excel</DsBtn></div>
+                    <CalcBook key={drv.eob.id + drv.scope + JSON.stringify(drv.eob.lines.map((l) => [l.cpt, l.units]))} res={drvSum.res} rev={drv.scope === "all" && sheetModel(drvSum.res).ran.length >= 2 ? chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob).final : null} />
                   </section>
                 </div>
               )}
@@ -5697,7 +6022,7 @@ function IconRail({ page, onGo, onInert, onExpand }) {
 }
 
 const NAV_OPEN = { ehr: false, insights: false, daily: false, utilities: false, automation: true, admin: true };
-const CM_ITEMS = [["contracts", "Contracts"], ["rvus", "Medicare RVUs"], ["fees", "Fee schedules"], ["hierarchy", "Payer Hierarchy"], ["documents", "Documents"], ["connections", "Destination"]];
+const CM_ITEMS = [["contracts", "Contracts"], ["rvus", "RVUs"], ["fees", "Fee schedules"], ["hierarchy", "Payer Hierarchy"], ["documents", "Documents"], ["connections", "Destination"]];
 const PD_SECTIONS = [
   { h: "Billing", cm: true, items: ["Line Item Options", "Write-Off Reasons", "Skip Collection Reasons", "Adjustment Types", "Provider Credentialing", "Payers", "Service Charges", "Bank Accounts"] },
   { h: "Practice", items: ["Providers", "Treatments"] },
@@ -5728,7 +6053,7 @@ function PracticeNav({ page, onGo, onInert }) {
     </aside>
   );
 }
-const CRUMBS = { automations: ["Automations"], rvus: ["Practice Data", "Medicare RVUs"], claims: ["Claims"], dashboards: ["Dashboards"], contracts: ["Practice Data", "Contracts"], fees: ["Practice Data", "Fee schedules"], hierarchy: ["Practice Data", "Payer Hierarchy"], documents: ["Practice Data", "Documents"], connections: ["Practice Data", "Destination"] };
+const CRUMBS = { automations: ["Automations"], rvus: ["Practice Data", "RVUs"], claims: ["Claims"], dashboards: ["Dashboards"], contracts: ["Practice Data", "Contracts"], fees: ["Practice Data", "Fee schedules"], hierarchy: ["Practice Data", "Payer Hierarchy"], documents: ["Practice Data", "Documents"], connections: ["Practice Data", "Destination"] };
 
 function AssistantPanel({ context, prompts = [], onClose }) {
   const [msgs, setMsgs] = useState([]);
@@ -5930,7 +6255,7 @@ export default function App() {
   const [ruleDrafts, setRuleDrafts] = useState([]);
   const [pendingReview, setPendingReview] = useState([]);
   const [auDetail, setAuDetail] = useState(null), [auRows, setAuRows] = useState([]), [seed, setSeed] = useState(null), [provStatus, setProvStatus] = useState({}), [provNotes, setProvNotes] = useState({});
-  const [rvu, setRvu] = useState({ year: RVU_YEAR, rows: RVUS, source: "CMS PPRRVU25_JAN.csv" });
+  const [rvu, setRvu] = useState({ year: RVU_YEAR, rows: [...RVUS.map((r) => ({ ...r, payer: MED_PAYER, cf: RVU_CF })), ...NON_MED_RVUS], source: "CMS PPRRVU25_JAN.csv" });
   const [upProg, setUpProg] = useState([]);
   const [upSettled, setUpSettled] = useState(false);
   const [drawerRow, setDrawerRow] = useState(null);
@@ -6614,11 +6939,11 @@ h1{font-size:18px;font-weight:600;line-height:1.2;margin:0}.h2{font-size:18px;fo
 .amrow-v{display:flex;align-items:center;gap:6px;color:var(--fg2)}.amrow-v s{color:var(--fg3)}
 .seg.sm{margin:0;padding:2px}.seg.sm button{height:24px;padding:0 10px;font-size:12px}
 .rvt tr.chg td{background:rgba(65,107,207,.07)}
-.rvt tr.missrow td{background:rgba(194,112,35,.10)}
-.rvt tr.missrow:hover td{background:rgba(194,112,35,.15)}
+.rvt tr.missrow td{background:rgba(181,43,43,.04)}
+.rvt tr.missrow:hover td{background:rgba(181,43,43,.07)}
 .rvt .ecell.miss,.rvt .ddcell.miss{background:transparent;box-shadow:inset 0 0 0 1px #c27023;border-radius:var(--r-semi)}
 .rvt .ecell.miss,.rvt .ddcell.miss select{color:#9a5a17;font-weight:500}
-.rvp{display:flex;align-items:center}.rvp-i{flex:none;width:16px;margin-left:6px;display:grid;place-items:center;color:#c27023}.rvp .ecell{padding-left:4px}
+.rvp{display:flex;align-items:center}.rvp-i{flex:none;width:16px;margin-left:6px;display:grid;place-items:center;color:#b52b2b}.rvp .ecell{padding-left:4px}
 .okban{display:flex;gap:12px;align-items:flex-start;border:1px solid rgba(65,107,207,.25);background:var(--info-sub);border-radius:var(--r-extra);padding:12px 16px;color:var(--info)}.okban .incban-d{color:var(--fg2)}
 .incban-t{display:block;font-weight:600;font-size:14px}.incban-d{display:block;color:var(--fg2)}
 .rv-sec{display:flex;flex-direction:column;gap:8px}
@@ -6628,7 +6953,7 @@ h1{font-size:18px;font-weight:600;line-height:1.2;margin:0}.h2{font-size:18px;fo
 .rvc-tg{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;padding:4px;border-radius:var(--r-soft);color:var(--fg1)}.rvc-tg:hover{background:var(--d5)}
 .rvc-b{padding:12px;display:flex;flex-direction:column;gap:12px}
 .rvtbl{border:1px solid var(--bs);border-radius:var(--r-soft);overflow:auto}
-.rvtbl .gtbl.rvt{width:100%}.rvt th{height:28px}.rvt td{height:36px;white-space:nowrap}
+.rvtbl .gtbl.rvt{width:100%}.rvt th{height:28px}.rvt td{height:36px;white-space:nowrap;vertical-align:middle}.rvt .rvp{align-items:center}
 .app .ecell.plain{padding-right:8px;cursor:pointer}
 .rv-procb{gap:8px}.rv-desc{color:var(--fg3);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rvt th.rvt-x,.rvt td.rvt-x{width:28px;padding:0 2px}.rv-del{opacity:0;color:var(--fg3)}.rvrow:hover .rv-del,.rv-del:focus-visible{opacity:1}.rv-del:hover{color:var(--danger)}
@@ -6732,7 +7057,7 @@ body.colrs-drag,body.colrs-drag *{cursor:col-resize!important;user-select:none!i
 .gtbl.rsz td,.gtbl.rsz th{overflow:hidden;text-overflow:ellipsis}.gtbl.rsz .ctwrap{min-width:0}
 .ctwrap{white-space:normal;line-height:1.4;min-width:85px}.rvu-ver{display:inline-flex;align-items:center;gap:8px;margin-left:8px}
 .rvu-meta{display:flex;align-items:flex-start;gap:8px;color:var(--fg2);font-size:12px;line-height:1.5;margin:0 0 8px}.rvu-meta svg{flex:none;margin-top:2px;color:var(--fg3)}
-.gtbl.rvut{min-width:0}.rvut td.rvu-desc{color:var(--fg1);white-space:normal;min-width:140px;line-height:1.4}
+.gtbl.rvut{min-width:0}
 .gtbl th:last-child>.colrs{right:0}
 .logo{display:flex;align-items:center;height:48px;padding:0;color:var(--fg1);flex:none}
 .snav-top{list-style:none;margin:0 0 6px;padding:0;display:flex;flex-direction:column;gap:2px}
@@ -6776,6 +7101,7 @@ body.colrs-drag,body.colrs-drag *{cursor:col-resize!important;user-select:none!i
 .ctdet-b{display:flex;flex-direction:column;gap:8px;width:0;min-width:100%}
 .ctdet-sum{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--fg1);padding:4px 0}
 .ctdet-top{display:flex;align-items:center}
+.rvt tr.rv-link{cursor:pointer}.rvt tr.rv-link:hover td{background:rgba(89,89,89,.03)}.rvt tr.active td{background:rgba(17,50,238,.05)}
 .sel-in{height:30px;border:1px solid #1132ee;border-radius:6px;padding:0 6px;font:inherit;font-size:13px;max-width:150px;background:var(--base)}
 .ctdet .rt-ed .ecell .muted{font-family:"Geist",sans-serif;font-size:12px}.ctdet .rt-ed .ecell{font-family:"Geist Mono",monospace}
 .ctdet .gtbl.ctnest tr>th:first-child,.ctdet .gtbl.ctnest tr>td:first-child{padding-left:16px}.ctdet .gtbl.ctnest tr>th:last-child,.ctdet .gtbl.ctnest tr>td:last-child{padding-right:16px}.ctdet .gtbl.ctnest th.sel,.ctdet .gtbl.ctnest td.sel{width:44px;padding-right:4px}.ctdet .gtbl.ctnest td.ctd-desc{max-width:112px;width:112px;white-space:nowrap}.ctdet td.ctd-desc .ecell{max-width:100%;overflow:hidden}.ctd-tx{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ctdet .ctnest.ratet th{white-space:normal;line-height:1.25}.ctdet .ctnest.ratet td:nth-child(6){white-space:nowrap;max-width:104px}.ctdet .ctnest.ratet td:nth-child(4){white-space:nowrap;max-width:104px}.ctdet .ctnest.ratet td:nth-child(5){white-space:nowrap;max-width:84px}.ctdet .ctnest.ratet td:nth-child(7){white-space:nowrap;max-width:92px}.ctdet .ctnest.ratet td:is(:nth-child(4),:nth-child(5),:nth-child(7)) .ecell{max-width:100%;overflow:hidden}.ctdet .ctnest.ratet td:is(:nth-child(4),:nth-child(5),:nth-child(7)) .ecell>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;min-width:0}.ctdet .ctnest.ratet td:nth-child(6) .ecell{max-width:100%;overflow:hidden}.ctdet .ctnest.ratet td:nth-child(6) .ecell>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;min-width:0}
@@ -6829,7 +7155,7 @@ td.r .ecell{justify-content:flex-end}
    Error: 1px border/semantic/strong/danger with the error icon at 5px; Error Hover adds the hover background.
    Numerical: right aligned, the icon moves to the left (28px left / 8px right). */
 .ctdet .gtbl.ctnest td.ec{padding-left:0;padding-right:0}.ctbl.gtbl>tbody>tr.ctrow>td.ec:not(:has(.ctype)){max-width:108px}.ctdet .gtbl.ctnest tr>td.ec:first-child{padding-left:8px}
-.app .ecw>.ecell{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;height:100%;padding:8px 28px 8px 8px;border:0;border-radius:0;background:transparent;box-shadow:none;text-align:left;font:inherit;font-size:13px;line-height:1.6;font-weight:400;color:#1f1f1f;cursor:pointer}
+.app .ecw>.ecell{display:flex;align-items:center;gap:8px;width:100%;min-height:36px;height:100%;padding:8px 28px 8px 8px;border:0;border-radius:0;background:transparent;box-shadow:none;text-align:left;font:inherit;font-size:13px;line-height:20px;font-weight:400;color:#1f1f1f;cursor:pointer}
 .app .ecw>.ecell .ecell-i{position:absolute;right:6px;left:auto;top:50%;transform:translateY(-50%);width:14px;height:14px;color:#737373;opacity:0;display:block;background:none}
 .app .ecw>.ecell:hover{background:rgba(89,89,89,.05);color:#454545}
 .app .ecw>.ecell:hover .ecell-i,.app .ecw>.ecell:focus-visible .ecell-i{opacity:1}
@@ -6848,12 +7174,18 @@ td.r .ecell{justify-content:flex-end}
 .app select.ecw-in.sel{appearance:none;-webkit-appearance:none;background:var(--base);cursor:pointer}
 .app .ecw-in:focus,.app .ecw-in:focus-visible{outline:none}
 .app .ecw>.ecw-in{position:absolute;inset:0;left:0;top:0;width:100%;max-width:none;min-width:0;height:100%;margin:0;box-sizing:border-box}
+.cb-menu{z-index:200;max-height:256px;overflow:auto;background:var(--base);border:1px solid rgba(0,0,0,.1);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:4px}
+.cb-opt{display:flex;align-items:center;gap:10px;min-height:36px;padding:0 10px;border-radius:6px;font-size:13px;color:#1f1f1f;cursor:pointer}
+.cb-opt.hi{background:rgba(89,89,89,.05)}.cb-opt.cur{background:rgba(17,50,238,.05)}.cb-opt.cur.hi{background:rgba(17,50,238,.08)}
+.cb-opt .mono{flex:none;min-width:48px}.cb-l{flex:1;min-width:0;color:#454545;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cb-ck{flex:none;color:#1132ee}
+.cb-opt.add{color:#1132ee;border-top:1px solid rgba(0,0,0,.06);border-radius:0 0 6px 6px;margin-top:2px}.cb-empty{padding:10px;color:#737373;font-size:13px}
 .ecw-chev{position:absolute;right:5px;top:50%;transform:translateY(-50%);color:#1132ee;z-index:3;pointer-events:none}
 .app .ecw.err .ecw-in{border-color:#b52b2b;box-shadow:none}
 .ecw-erri{position:absolute;right:5px;top:50%;transform:translateY(-50%);color:#b52b2b;z-index:3;pointer-events:none}
 .ecw.err:has(.ecw-in.r) .ecw-erri{right:auto;left:5px}
 .app textarea.ecw-in.wrap{padding:7px 27px 7px 7px}
 .app .ecw.pri .ecw-in{border-radius:var(--r-full);padding:0 4px;text-align:center}
+.rvu-acts{display:flex;align-items:center;gap:8px}.rvut td.rowact-td{position:relative}.rvu-payer{display:block;max-width:112px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rvut thead th{white-space:nowrap;vertical-align:middle;height:36px}.rvut td.ec{max-width:130px}.rvut td:last-child .nowrap{display:block;max-width:88px;overflow:hidden;text-overflow:ellipsis}.rvut td.ec:has(.sel){max-width:128px}.rvut td.ec .ecell>.chip{overflow:visible;display:inline-flex}.app .ecw>.ecell:has(>.chip){padding-top:6px;padding-bottom:6px}.rvut td.ec:has(.sel) .ecell:has(.chip){padding-right:24px}.rvut tbody td{color:#1f1f1f}.rvut .rvu-payer{color:#1f1f1f}.rvut td.ec .ecell{max-width:100%;overflow:hidden}.rvut td.ec .ecell>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;display:block}.rvut th.rvu-desc-h{width:100%}.rvut td.rvu-desc{max-width:0;width:100%;min-width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rvut td.rvu-desc .ecw,.rvut td.rvu-desc .ecell{max-width:100%;min-width:0}.rvut td.rvu-desc.ec{max-width:0}.rvut tr:hover .rowact,.rvut tr:focus-within .rowact{display:inline-flex}.rvut tr.rvu-new td{background:rgba(17,50,238,.03)}.rvut td.ec{padding:0}.app .rvut td.ec .ecw>.ecell{min-height:35px;padding-top:7px;padding-bottom:7px}.app .rvut td.ec .ecw>.ecell:has(>.chip){padding-top:5px;padding-bottom:5px}
 .ecell-err{position:absolute;left:0;top:100%;z-index:3;margin-top:2px;background:var(--base);color:var(--danger);font-size:12px;line-height:1.4;padding:2px 6px;border-radius:var(--r-semi);box-shadow:0 2px 8px rgba(0,0,0,.12);white-space:nowrap}
 .bab{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:12;display:flex;align-items:center;gap:8px;background:var(--base);border:1px solid rgba(65,107,207,.2);border-radius:var(--r-extra);padding:4px 8px 4px 4px;box-shadow:0 6px 16px rgba(0,0,0,.08)}
 .bab-sel{display:flex;align-items:center;gap:2px;padding:2px}
@@ -7064,19 +7396,30 @@ td.r .ecell{justify-content:flex-end}
 .pb-body.anim>.pb-nav,.pb-body.anim>.pb-main,.pb-body.anim>.bd-rail{overflow:hidden;transition:opacity .28s ease,transform .38s cubic-bezier(.4,0,.2,1)}
 .pb-body.folded>.pb-nav,.pb-body.folded>.pb-main,.pb-body.folded>.bd-rail{opacity:0;transform:translateX(-32px)}
 @keyframes drsIn{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){.pb-body.anim,.pb-body.anim>*{transition:none}.drs{animation:none}}
-.dr-rp{margin:0 0 4px}
-.dr-rad{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}.dr-rad legend{margin-bottom:4px}
+.drs.narrow{grid-template-columns:440px minmax(0,1fr) minmax(0,1.15fr)}
+.drs>.drs-eob,.drs>.drs-calc{min-width:0;overflow:hidden;transition:opacity .28s ease .1s}.drs.entering>.drs-eob,.drs.entering>.drs-calc{opacity:0}.drs.leaving>.drs-eob,.drs.leaving>.drs-calc{opacity:0;transition-delay:0s;transition-duration:.15s}
+@media (prefers-reduced-motion:reduce){.pb-body.anim,.pb-body.anim>*,.drs,.drs>*{transition:none}}
+.dr-rp{margin:0 0 4px}.dr-ro.dr-ro{flex-direction:column;gap:6px}.dr-ro-l{display:flex;align-items:flex-start;gap:10px;cursor:pointer}.app .dr-edit{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;margin-left:26px}.dr-ro.dr-ro-own{flex-direction:row;align-items:flex-start}.dr-ro-own .dr-rt{width:100%}.dr-own-ft{display:flex;align-items:center;gap:8px}.dr-own-ft .link{white-space:nowrap}.dr-own-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px}.dr-own-h .link{white-space:nowrap}.dr-ro-own,.dr-ro-own .dr-rt,.dr-ro-own .dr-own-ex{min-width:0;max-width:100%;box-sizing:border-box}.dr-ro-own .dr-pl .dsf.grow{flex:1 1 0;width:0;min-width:0}.dr-ro-own .dr-pl .dsf-box{min-width:0}.dr-ro-own .dr-pl select{width:100%;min-width:0}.dr-ro-own .dr-pl .dr-u{width:48px}.dr-ro-own .dr-pl{gap:4px}.dr-ro-own .dr-pl .dsf-box select{padding-right:22px;font-size:13px}.dr-own-ex{display:flex;flex-direction:column;gap:8px}.dr-pl{display:flex;align-items:center;gap:6px}.dr-pl .dsf.grow{flex:1;min-width:0}.dr-pl .dr-u{width:56px;flex:none}.dr-pl .dr-u input{text-align:right}.dr-cq{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg1)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.dr-rad{border:0;margin:0;padding:0;min-width:0;display:flex;flex-direction:column;gap:6px}.dr-rad legend{margin-bottom:4px}
 .dr-ro{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--bs);border-radius:8px;cursor:pointer;background:var(--base)}.dr-ro.on{border-color:var(--accent);background:var(--accent-sub-h)}.dr-ro input{margin-top:3px}
 .dr-rt{display:flex;flex-direction:column;gap:2px;min-width:0}.dr-own{font-weight:400;color:var(--fg2)}
 .bd-ph[hidden]{display:none}
 .drv-verdict{font-size:12px;font-weight:600;border-radius:var(--r-full);padding:2px 10px}.drv-verdict.bad{background:#fbe9e7;color:#b52b2b}.drv-verdict.ok{background:#e6f4ea;color:#2a7d4b}.drv-verdict.over{background:#fdf5e7;color:#9a5a17}
+.xl-t tr.xl-cut td:not(.xl-c0){color:var(--fg3)}.xl-t td.res{text-align:left;font-family:"Geist",sans-serif;color:var(--fg2);white-space:normal;min-width:110px;line-height:1.35}
+.xbook{flex:1;min-height:0;display:flex;flex-direction:column}.ai-sum{flex:none;margin:10px 12px;padding:10px 12px;border-radius:8px;background:#f1f3fe;display:flex;flex-direction:column;gap:4px}.ai-sum-k{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#1132ee}.ai-sum-t{font-size:13px;line-height:1.5;color:var(--fg1)}.xb-summary td:nth-child(2),.xb-summary td:nth-child(3){white-space:normal;line-height:1.35;min-width:120px;max-width:200px;vertical-align:top;padding-top:6px;padding-bottom:6px}.xbook .xl-h{max-width:130px}.xbook .xl-wrap{flex:1;min-height:0;overflow:auto;background:#fff}
+.xbook .xl-t td.sel{box-shadow:inset 0 0 0 2px #1a7f37;background:#fff}.xbook .xl-t td.r{text-align:right}.xl-off td{background:#f3f3f3;color:#737373}.xl-mut td{color:#737373}
+.app .xl-link{border:0;background:transparent;padding:0;font:inherit;color:#1132ee;text-decoration:underline;text-underline-offset:2px;cursor:pointer;text-align:left}
+.xl-tabs{flex:none;display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-top:1px solid #d9d9d9;background:#f3f3f3;height:34px}
+.app .xl-tab{height:28px;padding:0 14px;border:1px solid transparent;border-top:0;border-radius:0 0 6px 6px;background:transparent;font-size:12px;color:#454545;cursor:pointer}
+.app .xl-tab:hover{background:#e9e9e9}.app .xl-tab.on{background:#fff;border-color:#d9d9d9;color:#1a7f37;font-weight:600;box-shadow:inset 0 -2px 0 #1a7f37}
+.drv-work{margin:0;padding:12px 16px 12px 34px;font-size:13px;line-height:1.5;color:var(--fg1);background:#f1f3fe;border-bottom:1px solid var(--bs);display:flex;flex-direction:column;gap:4px}
+.drv-rank{padding:12px 14px 0}.drv-rank-h{font-size:13px;font-weight:600;margin-bottom:6px;color:var(--fg1)}.xl-t.rk{min-width:0}.xl-t.rk tr.off td{color:var(--fg3);text-decoration:line-through}
 .drv-order{margin:12px 14px 0;padding:10px 12px;border-radius:8px;background:#f1f3fe;font-size:13px;color:var(--fg1);line-height:1.5}
-.drs{animation:drsIn .32s cubic-bezier(.2,0,0,1);display:grid;grid-template-columns:260px minmax(360px,1.1fr) minmax(0,1.15fr);height:100%;min-height:0;margin:-16px}
+.drs{display:grid;grid-template-columns:300px minmax(0,1fr) minmax(0,1.15fr);transition:grid-template-columns .38s cubic-bezier(.4,0,.2,1);height:100%;min-height:0;margin:0}
 .drs-c{min-height:0;display:flex;flex-direction:column;overflow:auto;border-right:1px solid var(--bs)}.drs-c:last-child{border-right:0}
 .drs-l{padding:16px;overflow:auto}
-.drs .drv-pdf{padding:12px}.drs .eob{padding:16px 14px;font-size:10.5px}.drs .eob-payer{font-size:13px}.drs .eob-t{font-size:11.5px}.drs .eob-meta{grid-template-columns:1fr;gap:3px}.drs .eob-meta span{min-width:86px}.drs .eob-t2 th,.drs .eob-t2 td{padding:3px}.drs .eob-t2 th{white-space:normal;vertical-align:bottom}.drs .eob-code{display:block}.drs .eob{font-size:10px}.drs-eob{background:#f4f4f5}.drs-calc .drv-ph .dsbtn{margin-left:auto}
-.pb-panel .bd-pad:has(> .drs){padding:16px;overflow:hidden}
+.drs .drv-pdf{padding:12px}.drs .eob{padding:16px 14px;font-size:10.5px}.drs .eob-payer{font-size:13px}.drs .eob-t{font-size:11.5px}.drs .eob-meta{grid-template-columns:1fr;gap:3px}.drs .eob-meta span{min-width:86px}.drs .eob-t2 th,.drs .eob-t2 td{padding:3px}.drs .eob-t2 th{white-space:normal;vertical-align:bottom}.drs .eob-code{display:block}.drs .eob{font-size:10px}.drs-eob{background:#f4f4f5}.drs-calc .drv-ph .dsbtn{margin-left:auto}.drs-calc{display:flex;flex-direction:column;overflow:hidden}
+.pb-panel .bd-pad:has(> .drs){padding:0;overflow:hidden}
 .drv{position:absolute;inset:0;z-index:40;background:var(--base);display:flex;flex-direction:column;min-height:0}
 .drv-top{flex:none;display:flex;align-items:center;gap:12px;min-height:53px;padding:8px 16px;border-bottom:1px solid #e6e6e6}
 .drv-t,.drv-lt{margin:0;font-size:15px;font-weight:600;color:var(--fg1)}.drv-t{max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
