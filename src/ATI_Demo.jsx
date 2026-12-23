@@ -321,7 +321,7 @@ function derive(claim, contracts, ruleOn, appeals, provOff) {
   if (!contract) return d;
   if (SCENARIO_OF[contract.id]) { const pr = priceWithProvisions(claim, contract, provOff); d.lineExp = pr.lines; d.expected = pr.final; d.trace = pr; }
   else { const pr = priceLegacy(claim, contract, ruleOn, provOff); d.lineExp = pr.lines; d.expected = r2(pr.lines.reduce((s, x) => s + (x || 0), 0)); if (pr.extra.length) d.trace = pr.trace; }
-  const v = r2(d.expected - claim.paid);
+  const v = r2(d.expected - claim.paid - (claim.pr || 0)); /* visit total: payer paid + patient responsibility */
   d.status = v >= 0.01 ? "underpaid" : "ok";
   d.deadline = addDays(claim.remitDate, contract.disputeDays || 180);
   d.daysLeft = daysBetween(TODAY, d.deadline);
@@ -976,7 +976,7 @@ function mathOf(c, t, base) {
     const r = (txt.match(/\$(\d+(?:\.\d+)?)/) || [])[1];
     return { lead: ["Pay the ", "Contracted rate", " for each unit, up to the ", "Billed", " charges."], f: "f(Billed, No. of units) = min(Billed, Contracted rate × No. of units)", where: `Contracted rate = ${r ? "$" + Number(r).toFixed(2) : "the contracted rate"} / unit` };
   }
-  if (/lower|whichever|\bcap/i.test(txt) && /\$\d/.test(txt)) {
+  if (!/carved out|carve/i.test(txt) && /lower|whichever|\bcap\b/i.test(txt) && /\$\d/.test(txt)) {
     const cap = (txt.match(/\$(\d+(?:\.\d+)?)/) || [])[1];
     return { lead: ["Cap the ", "Sum of visit lines", " at the ", "Visit cap", " per date of service."], f: "f(Sum of visit lines) = min(Sum of visit lines, Visit cap)", where: `Sum of visit lines = Σ (Line rate × No. of units), Visit cap = $${cap}` };
   }
@@ -3688,7 +3688,7 @@ function explainRun(res) {
 }
 /* the EOB of a dry run is paid exactly the expected allowed, so the test only checks the logic */
 function eobAtExpected(eob, res, c) {
-  const fin = res.finalLines.some((x) => x == null) ? allocate(res.final, res.d.lines.map((l, i) => (res.start.lines[i] || l.billed))) : res.finalLines;
+  const fin = res.finalLines.some((x) => x == null) ? spreadVisit(res.d, res.steps, res.final, res.startUnits ? res.d.lines.map((_, li) => res.startUnits.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0)) : res.start.lines.map((x) => x || 0), res.start.visit != null || res.steps.some((s2) => s2.met && s2.r.calc.kind === "flat")) : res.finalLines;
   return { ...eob, lines: eob.lines.map((l, i) => { const p = r2(Math.max(0, fin[i] || 0)); return { ...l, paid: p, allowed: p, pr: 0, adj: splitAdj({ ...l, paid: p }, eob.cq, ptaPctOf(c)) }; }) };
 }
 function customEob(c, lines, cq) {
@@ -3748,12 +3748,11 @@ function sheetRows(res) {
 }
 function downloadDryRunXlsx(res, eob, rule, c, rev) {
   const wb = XLSX.utils.book_new();
-  const num = (v) => { if (typeof v !== "string") return v; const m = v.replace(/[$,]/g, "").replace("−", "-"); return /^[+-]?\d+(\.\d+)?$/.test(m) ? Number(m) : v; };
-  bookOf(res, rev).forEach((t, k) => {
-    const head = k === 0 ? [[`Dry run: ${rule.title || "Untitled provision"}`], [`${c.masterPayer}, ${c.number}. ${eob.kind === "custom" ? "Your example" : "Historic example, " + eob.title.toLowerCase()}. Service date ${eob.dos}.`], [], ["AI generated summary"], [aiSummary(res, rev)], []] : [];
-    const aoa = [...head, t.cols.map((x) => x[0]), ...t.rows.map((r) => r.cells.map(num))];
-    XLSX.utils.book_append_sheet(wb, xlSheet(aoa), t.name.slice(0, 31));
-  });
+  const head = [[`Dry run: ${rule.title || "Untitled provision"}`], [`${c.masterPayer}, ${c.number}. ${eob.kind === "custom" ? "Your example" : "Historic example, " + eob.title.toLowerCase()}. Service date ${eob.dos}.`], [], ["AI generated summary"], [aiSummary(res, rev)], []];
+  const grid = calcGrid(res, rev, head.length + 1);
+  const ws = XLSX.utils.aoa_to_sheet([...head, ...gridToSheet(grid)]);
+  ws["!cols"] = [{ wch: 10 }, { wch: 18 }, { wch: 7 }, { wch: 14 }, { wch: 10 }, { wch: 11 }, { wch: 22 }, { wch: 16 }, { wch: 16 }, { wch: 20 }];
+  XLSX.utils.book_append_sheet(wb, ws, "Calculation");
   const eobSheet = XLSX.utils.aoa_to_sheet([["Payer", eob.payer], ["Plan", eob.plan], ["Patient", eob.patient], ["Claim", eob.claimNo], ["Service date", eob.dos], ["Remittance date", eob.remitDate], ["Check / EFT", eob.check], [], ["CPT", "Units", "Billed", "Allowed", "Paid", "Adjustments", "Adjustment total", "Patient responsibility"], ...eob.lines.map((l) => [l.cpt, l.units, l.billed, l.allowed, l.paid, l.adj.map((x) => `${x.code} ${x.amt.toFixed(2)}`).join("; "), r2(l.adj.reduce((x, y) => x + y.amt, 0)), l.pr])]);
   XLSX.utils.book_append_sheet(wb, eobSheet, "EOB");
   XLSX.writeFile(wb, `dry_run_${slug(c.masterPayer)}_${eob.claimNo}.xlsx`);
@@ -3812,7 +3811,8 @@ function bookOf(res, rev) {
   const mid = ran.slice(0, -1);
   const lcols = [["CPT", 0, "Procedure code from the EOB."], ["Units", 1, "Units billed."], ["Contract rate", 1, "Contract rate for one unit, from the fee schedule."], ["Starting amount", 1, res.start.visit != null ? "The contract visit rate, priced once for the visit." : "Contract rate times units, before any provision."],
     ...mid.map((st) => ["After " + st.r.title, 1, st.how]), ["Expected allowed", 1, ran.length ? "After " + ran[ran.length - 1].r.title + ". " + ran[ran.length - 1].how : "No provision changed the amount."], ["Impact of Provisions", 1, "Expected allowed minus the starting amount."]];
-  const lrows = res.d.lines.map((l, li) => { const st0 = res.start.lines[li], fin = res.finalLines[li];
+  const alloc = res.finalLines.some((x) => x == null) ? spreadVisit(res.d, res.steps, res.final, res.d.lines.map((_, li) => res.startUnits.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0)), res.start.visit != null || res.steps.some((s2) => s2.met && s2.r.calc.kind === "flat")) : null;
+  const lrows = res.d.lines.map((l, li) => { const st0 = res.start.lines[li], fin = res.finalLines[li] != null ? res.finalLines[li] : alloc ? alloc[li] : null;
     return { cells: [l.cpt, String(l.units), st0 != null && l.units ? fmt(r2(st0 / l.units)) : "visit", money(st0), ...mid.map((st) => money(st.lines ? st.lines[li] : null)), money(fin), st0 != null && fin != null ? chg(r2(fin - st0)) : ""] }; });
   lrows.push({ cells: ["Total", String(res.d.lines.reduce((x, l) => x + l.units, 0)), "", fmt(res.start.total), ...mid.map((st) => fmt(st.total)), fmt(res.final), chg(r2(res.final - res.start.total))], cls: "tot" });
   tabs.push({ key: "lines", name: "Lines", cols: lcols, rows: lrows });
@@ -3835,42 +3835,130 @@ function bookOf(res, rev) {
   });
   return tabs;
 }
+/* ---------- Calculation sheet: one block per provision, in run order, one row per unit (reviewer's layout) ----------
+   Every input the provision uses is a column; blocks chain (each starts from the units the previous one left).
+   The same grid feeds the screen and the Excel file, where the math is written as real formulas. */
+function calcGrid(res, rev, top = 1) {
+  const g = []; const R = () => top + g.length; /* Excel row number of the next row */
+  const X = (v, o = {}) => ({ v, ...o });
+  const nm = {}; res.startUnits.forEach((u) => { nm[u.cpt] = (nm[u.cpt] || 0) + 1; u.no = nm[u.cpt]; });
+  const unitNo = (u) => (res.startUnits.find((x) => x.uid === u.uid) || {}).no || 1;
+  const peOf = (c) => RVUS.find((x) => x.cpt === c) || { pe: 0, work: 0, mp: 0 };
+  const totOf = (c) => { const r = peOf(c); return r2((r.work || 0) + (r.pe || 0) + (r.mp || 0)); };
+  let k = 0, lastTotal = null;
+  res.steps.forEach((s) => {
+    if (s.r.calc.kind === "appeal") return;
+    k++;
+    if (!s.met) { g.push([X(`Provision ${k} · ${s.r.title}`, { cls: "title", mine: !!s.r.isNew })]); g.push([X(`Did not apply: ${(s.why || "conditions not met").toLowerCase()}.`, { cls: "muted" })]); g.push([]); return; }
+    g.push([X(`Provision ${k} · ${s.r.title}`, { cls: "title", mine: !!s.r.isNew })]);
+    const kind = s.r.calc.kind;
+    if (kind === "units" && s.ub && s.visit == null) {
+      const n = Number(s.r.calc.value) || 4;
+      const order = s.ub.map((u, i) => ({ ...u, i })).sort((a, b) => b.rate - a.rate || a.uid - b.uid);
+      const kept = new Set(order.slice(0, n).map((u) => u.uid));
+      g.push(["Rate rank", "CPT", "Unit", "Contract rate", "PE RVU", "Retained", "Allowed after unit cap"].map((h, j) => X(h, { cls: "head", r: j === 0 || j >= 2 })));
+      const r0 = R(); let rank = 0;
+      order.forEach((u) => { const r = R(); const zero = u.rate === 0; if (!zero) rank++;
+        g.push([X(zero ? "—" : rank, { t: "n", r: 1 }), X(u.cpt), X(unitNo(u), { t: "n", r: 1 }), X(r2(u.rate), { t: "$", r: 1 }), X(peOf(u.cpt).pe, { t: "rvu", r: 1 }), X(kept.has(u.uid) ? "Yes" : "No", { r: 0 }),
+          X(kept.has(u.uid) ? r2(u.rate) : 0, { t: "$", r: 1, f: `IF(F${r}="Yes",D${r},0)`, note: `Retained units keep their contract rate; the others pay $0.00.` })]); });
+      const r1 = R() - 1, rt = R();
+      g.push([X(""), X("Total", { b: 1 }), X(order.length, { t: "n", r: 1, b: 1, f: `COUNT(C${r0}:C${r1})` }), X(r2(order.reduce((a, u) => a + u.rate, 0)), { t: "$", r: 1, b: 1, f: `SUM(D${r0}:D${r1})` }), X(""), X(kept.size, { t: "n", b: 1, f: `COUNTIF(F${r0}:F${r1},"Yes")`, r: 0 }), X(s.total, { t: "$", r: 1, b: 1, f: `SUM(G${r0}:G${r1})`, note: `The top ${n} units by contract rate are retained.` })].map((c) => ({ ...c, cls: "tot" })));
+      lastTotal = `G${rt}`;
+    } else if (kind === "mppr" && s.ub && s.visit == null) {
+      const pct = (Number(s.r.calc.value) || 50) / 100;
+      const order = s.ub.map((u, i) => ({ ...u, i, after: s.ua[i] ? s.ua[i].rate : u.rate })).sort((a, b) => peOf(b.cpt).pe - peOf(a.cpt).pe || a.uid - b.uid);
+      g.push(["PE rank", "CPT", "Unit", "Contract rate", "PE RVU", "Total RVU", "PE share", "PE reduction rate", "Dollar reduction", "Allowed after MPPR"].map((h, j) => X(h, { cls: "head", r: j === 0 || j >= 2 })));
+      const r0 = R();
+      order.forEach((u, j) => { const r = R(); const full = j === 0 || u.cpt === "97010"; const rate = full ? 0 : pct;
+        g.push([X(j + 1, { t: "n", r: 1, b: j === 0 }), X(u.cpt, { b: j === 0 }), X(unitNo(u), { t: "n", r: 1 }), X(r2(u.rate), { t: "$", r: 1 }), X(peOf(u.cpt).pe, { t: "rvu", r: 1 }), X(totOf(u.cpt), { t: "rvu", r: 1 }),
+          X(totOf(u.cpt) ? peOf(u.cpt).pe / totOf(u.cpt) : 0, { t: "%", r: 1, f: `E${r}/F${r}`, note: "PE share = PE RVU ÷ Total RVU." }), X(rate, { t: "%0", r: 1, note: j === 0 ? "The unit with the highest PE RVU is paid in full." : `Each other unit's practice-expense part is cut ${pct * 100}%.` }),
+          X(r2(u.after - u.rate), { t: "$", r: 1, f: `-D${r}*G${r}*H${r}`, note: "Dollar reduction = Contract rate × PE share × PE reduction rate." }), X(r2(u.after), { t: "$", r: 1, f: `D${r}+I${r}`, note: "Allowed = Contract rate + Dollar reduction." })]); });
+      const r1 = R() - 1, rt = R();
+      g.push([X(""), X("Total", { b: 1 }), X(order.length, { t: "n", r: 1, b: 1, f: `COUNT(C${r0}:C${r1})` }), X(r2(order.reduce((a, u) => a + u.rate, 0)), { t: "$", r: 1, b: 1, f: `SUM(D${r0}:D${r1})` }), X(""), X(""), X(""), X(""), X(r2(order.reduce((a, u) => a + (u.after - u.rate), 0)), { t: "$", r: 1, b: 1, f: `SUM(I${r0}:I${r1})` }), X(s.total, { t: "$", r: 1, b: 1, f: `SUM(J${r0}:J${r1})` })].map((c) => ({ ...c, cls: "tot" })));
+      lastTotal = `J${rt}`;
+    } else if (s.ub && s.ua && s.visit == null && s.ub.length === s.ua.length) {
+      g.push(["#", "CPT", "Unit", "Before", "After", "Change"].map((h, j) => X(h, { cls: "head", r: j === 0 || j >= 2 })));
+      const r0 = R();
+      s.ub.forEach((u, j) => { const r = R(); g.push([X(j + 1, { t: "n", r: 1 }), X(u.cpt), X(unitNo(u), { t: "n", r: 1 }), X(r2(u.rate), { t: "$", r: 1 }), X(r2(s.ua[j].rate), { t: "$", r: 1, note: s.how }), X(r2(s.ua[j].rate - u.rate), { t: "$", r: 1, f: `E${r}-D${r}` })]); });
+      const r1 = R() - 1, rt = R();
+      g.push([X(""), X("Total", { b: 1 }), X(s.ub.length, { t: "n", r: 1, b: 1 }), X(s.before, { t: "$", r: 1, b: 1, f: `SUM(D${r0}:D${r1})` }), X(r2(s.ua.reduce((a, u) => a + u.rate, 0)), { t: "$", r: 1, b: 1, f: `SUM(E${r0}:E${r1})` }), X(r2(s.total - s.before), { t: "$", r: 1, b: 1, f: `SUM(F${r0}:F${r1})` })].map((c) => ({ ...c, cls: "tot" })));
+      lastTotal = `E${rt}`;
+    } else {
+      g.push(["", "Applies to", "", "Before", "After", "Change"].map((h, j) => X(h, { cls: "head", r: j >= 2 })));
+      const r = R();
+      g.push([X(""), X("The visit"), X(""), X(s.before != null ? s.before : res.start.total, { t: "$", r: 1 }), X(s.total, { t: "$", r: 1, note: s.how }), X(r2(s.total - (s.before != null ? s.before : res.start.total)), { t: "$", r: 1, f: `E${r}-D${r}` })]);
+      lastTotal = `E${r}`;
+    }
+    g.push([]);
+  });
+  if (!k) { g.push([X("Contract rates", { cls: "title" })]); g.push([X(""), X("The visit"), X(""), X(res.start.total, { t: "$", r: 1 })]); g.push([]); }
+  g.push([X(""), X("Expected allowed", { b: 1 }), X(""), X(res.final, { t: "$", r: 1, b: 1, f: lastTotal || undefined, note: "The allowed amount after the last provision." })].map((c) => ({ ...c, cls: "final" })));
+  if (rev != null && Math.abs(rev - res.final) >= 0.05) g.push([X(""), X("Reverse order", { cls: "muted" }), X(""), X(rev, { t: "$", r: 1, cls: "muted", note: "The same provisions run in the opposite order. Priority changes the result." })]);
+  return g;
+}
+const gridShow = (c) => {
+  if (!c || c.v === "" || c.v == null) return "";
+  if (c.t === "$") return c.v < 0 ? `(${fmt(-c.v)})` : fmt(c.v);
+  if (c.t === "%") return (c.v * 100).toFixed(2) + "%";
+  if (c.t === "%0") return Math.round(c.v * 100) + "%";
+  if (c.t === "rvu") return Number(c.v).toFixed(2);
+  return String(c.v);
+};
+const gridFmt = { "$": '"$"#,##0.00;[Red]("$"#,##0.00)', "%": "0.00%", "%0": "0%", rvu: "0.00", n: "0" };
+function gridToSheet(g) {
+  return g.map((row) => row.map((c) => (c && c.v !== "" && c.v != null ? (typeof c.v === "number" ? { t: "n", v: c.v, ...(c.f ? { f: c.f } : {}), ...(gridFmt[c.t] ? { z: gridFmt[c.t] } : {}) } : { t: "s", v: String(c.v) }) : null)));
+}
+function GridSheet({ grid, sel, setSel }) {
+  const W = Math.max(...grid.map((r) => r.length), 1);
+  return (
+    <table className="xl-t xg">
+      <thead><tr><th className="xl-c0" />{Array.from({ length: W }, (_, i) => <th key={i} className={"xl-col" + (i === sel.c ? " on" : "")}>{COLS_AZ[i]}</th>)}</tr></thead>
+      <tbody>
+        {grid.map((row, ri) => {
+          const title = row.length === 1 && row[0] && (row[0].cls === "title" || row[0].cls === "muted");
+          return (
+            <tr key={ri} className={row[0] ? "xg-" + (row[0].cls || "") : ""}>
+              <td className="xl-c0">{ri + 1}</td>
+              {title ? <td colSpan={W} className={row[0].cls === "title" ? "xg-title" + (row[0].mine ? " mine" : "") : "xg-note"} onClick={() => setSel({ r: ri, c: 0 })}>{row[0].v}{row[0].mine && <span className="xg-tag">This provision</span>}</td>
+                : Array.from({ length: W }, (_, ci) => { const c = row[ci]; return (
+                  <td key={ci} className={[c && c.r ? "r" : "", c && c.cls === "head" ? "xg-h" : "", c && (c.cls === "tot" || c.cls === "final") ? "xg-tot" : "", c && c.b ? "b" : "", c && c.t === "$" && c.v < 0 ? "neg" : "", ri === sel.r && ci === sel.c ? "sel" : ""].join(" ")} onClick={() => setSel({ r: ri, c: ci })}>{gridShow(c)}</td>); })}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
 function CalcBook({ res, rev }) {
-  const tabs = bookOf(res, rev);
+  const grid = calcGrid(res, rev, 1);
+  const lines = bookOf(res, rev).find((t) => t.key === "lines");
   const summary = aiSummary(res, rev);
-  const [tab, setTab] = useState("lines");
-  const t0 = tabs[0], totRow = Math.max(0, t0.rows.findIndex((r) => r.cls === "tot")), expCol = Math.max(0, t0.cols.findIndex((x) => x[0] === "Expected allowed"));
-  const [sel, setSel] = useState({ r: totRow, c: expCol }); /* opens on the answer: the expected allowed total */
-  const T = tabs.find((t) => t.key === tab) || tabs[0];
-  const go = (k) => { setTab(k); const t = tabs.find((x) => x.key === k); const tr = t ? t.rows.findIndex((r) => r.cls === "tot") : -1; setSel({ r: tr >= 0 ? tr : 0, c: t ? t.cols.length - 1 : 0 }); };
-  const row = T.rows[sel.r] || T.rows[0], col = T.cols[sel.c] || T.cols[0];
-  const fx = (row && row.fx) || (col && col[2]) || "";
+  const [tab, setTab] = useState("calc");
+  const finRow = grid.findIndex((r) => r[0] && r[0].cls === "final");
+  const [sel, setSel] = useState({ r: finRow, c: 3 });
+  const [lsel, setLsel] = useState({ r: lines.rows.length - 1, c: lines.cols.length - 2 });
+  const cell = tab === "calc" ? (grid[sel.r] || [])[sel.c] : null;
+  const fx = tab === "calc" ? (cell ? (cell.f ? "=" + cell.f + (cell.note ? "   ·   " + cell.note : "") : cell.note || gridShow(cell)) : "") : ((lines.rows[lsel.r] || {}).fx || (lines.cols[lsel.c] || [])[2] || "");
+  const ref = tab === "calc" ? `${COLS_AZ[sel.c]}${sel.r + 1}` : `${COLS_AZ[lsel.c]}${lsel.r + 2}`;
   return (
     <div className="xl xbook">
       <div className="ai-sum"><div className="ai-sum-k"><Sparkles size={14} />AI Generated</div><div className="ai-sum-t">{summary}</div></div>
-      <div className="xl-fx"><span className="xl-ref">{COLS_AZ[sel.c]}{sel.r + 2}</span><span className="xl-fxi">fx</span><span className="xl-fxt" title={fx}>{fx}</span></div>
+      <div className="xl-fx"><span className="xl-ref">{ref}</span><span className="xl-fxi">fx</span><span className="xl-fxt" title={fx}>{fx}</span></div>
       <div className="xl-wrap">
-        <table className={"xl-t xb-" + T.key}>
-          <thead><tr><th className="xl-c0" />{T.cols.map((_, i) => <th key={i} className={"xl-col" + (i === sel.c ? " on" : "")}>{COLS_AZ[i]}</th>)}</tr></thead>
-          <tbody>
-            <tr><td className="xl-c0">1</td>{T.cols.map(([h, r], i) => <td key={i} className={"xl-h" + (r ? " r" : "") + (i === sel.c ? " on" : "")} title={h}>{h}</td>)}</tr>
-            {T.rows.map((rw, ri) => (
-              <tr key={ri} className={(rw.cls === "tot" ? "xl-tot" : "") + (rw.cls === "off" ? " xl-off" : "") + (rw.cls === "muted" ? " xl-mut" : "")}>
-                <td className="xl-c0">{ri + 2}</td>
-                {rw.cells.map((v, ci) => (
-                  <td key={ci} className={(T.cols[ci] && T.cols[ci][1] ? "r" : "") + (ri === sel.r && ci === sel.c ? " sel" : "")} onClick={() => setSel({ r: ri, c: ci })}>
-                    {ci === 0 && rw.link && tabs.some((t) => t.key === rw.link) && rw.link !== tab ? <button type="button" className="xl-link" title="Open its tab" onClick={(e) => { e.stopPropagation(); go(rw.link); }}>{v}</button> : v}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {tab === "calc" ? <GridSheet grid={grid} sel={sel} setSel={setSel} /> : (
+          <table className="xl-t">
+            <thead><tr><th className="xl-c0" />{lines.cols.map((_, i) => <th key={i} className={"xl-col" + (i === lsel.c ? " on" : "")}>{COLS_AZ[i]}</th>)}</tr></thead>
+            <tbody>
+              <tr><td className="xl-c0">1</td>{lines.cols.map(([h, r], i) => <td key={i} className={"xl-h" + (r ? " r" : "")} title={h}>{h}</td>)}</tr>
+              {lines.rows.map((rw, ri) => <tr key={ri} className={rw.cls === "tot" ? "xl-tot" : ""}><td className="xl-c0">{ri + 2}</td>{rw.cells.map((v, ci) => <td key={ci} className={(lines.cols[ci] && lines.cols[ci][1] ? "r" : "") + (ri === lsel.r && ci === lsel.c ? " sel" : "")} onClick={() => setLsel({ r: ri, c: ci })}>{v}</td>)}</tr>)}
+            </tbody>
+          </table>
+        )}
       </div>
-      <div className="xl-tabs" role="tablist" aria-label="Sheets">{tabs.map((t) => <button key={t.key} type="button" role="tab" aria-selected={t.key === tab} className={"xl-tab" + (t.key === tab ? " on" : "")} onClick={() => go(t.key)}>{t.name}</button>)}</div>
     </div>
   );
 }
+
 function CalcSheet({ res }) {
   const { cols, items, unitMode } = sheetModel(res);
   const [selCol, setSelCol] = useState(cols.findIndex((c) => c.label === "Expected allowed"));
@@ -3929,6 +4017,22 @@ function DryRunView({ rule, contract, noun, scope, setScope, eob, onClose, toast
     </div>
   );
 }
+/* Hovering (or focusing) the provision name in a dry run header shows what is being tested */
+function TestTip({ name, rule, contract, noun }) {
+  const pr = rule && rule.priority !== "" && rule.priority != null ? rule.priority : "last";
+  const ref = useRef(null); const [pos, setPos] = useState(null);
+  const show = () => { const r = ref.current && ref.current.getBoundingClientRect(); if (r) setPos({ left: r.left, top: r.bottom + 8 }); };
+  return (
+    <span ref={ref} className="ttip" tabIndex={0} aria-describedby="ttip-body" onMouseEnter={show} onMouseLeave={() => setPos(null)} onFocus={show} onBlur={() => setPos(null)}>
+      <span className="ttip-n">{name}</span>
+      {pos && <span className="ttip-b" role="tooltip" id="ttip-body" style={{ left: pos.left, top: pos.top }}>
+        <span className="muted small">Testing</span>
+        <span className="b">{(rule && rule.title) || "Untitled " + noun}</span>
+        <span className="small">Priority {pr} · runs with {contract ? contract.masterPayer + "'s" : "the contract's"} other active provisions, in priority order</span>
+      </span>}
+    </span>
+  );
+}
 function DryRunLauncher({ rule, contract, isProv, noun, onOpen, last, init }) {
   const opts = useMemo(() => eobOptionsFor(contract, "sample"), [contract && contract.id]);
   const [pick, setPick] = useState(init && init.eob && init.eob.kind !== "custom" ? init.eob.id : "");
@@ -3936,9 +4040,10 @@ function DryRunLauncher({ rule, contract, isProv, noun, onOpen, last, init }) {
   const seedLines = (o) => (o ? o.lines.map((l) => ({ cpt: l.cpt, units: l.units })) : [{ cpt: "97110", units: 2 }, { cpt: "97140", units: 1 }]);
   const [lines, setLines] = useState(() => (init && init.eob && init.eob.kind === "custom" ? seedLines(init.eob) : seedLines(opts[0])));
   const [cq, setCq] = useState(!!(init && init.eob && init.eob.kind === "custom" && init.eob.cq));
+  const [hasCustom, setHasCustom] = useState(!!(init && init.eob && init.eob.kind === "custom"));
   const [fromId, setFromId] = useState(init && init.eob && init.eob.fromId ? init.eob.fromId : "");
   useEffect(() => { if (!opts.some((o) => o.id === pick)) { const pref = rule.calc.kind === "mod" && opts.find((o) => o.cq); setPick(pref ? pref.id : opts[0] ? opts[0].id : ""); } }, [opts]); // eslint-disable-line
-  const [scope, setScope] = useState(init ? init.scope : "one");
+  const scope = "all"; /* a dry run always runs the contract's active provisions in priority order */
   if (!isProv) return <p className="muted">Dry runs for billing rules are not part of this demo.</p>;
   if (!contract) return <p className="muted">Choose a contract in Scope to dry run this provision.</p>;
   const custom = (ls = lines, q = cq) => ({ ...customEob(contract, ls, q), fromId });
@@ -3947,14 +4052,23 @@ function DryRunLauncher({ rule, contract, isProv, noun, onOpen, last, init }) {
   const setL = (ls) => { setLines(ls); rerun({ eob: custom(ls) }); };
   return (
     <div className="dr">
-      <div className="bd-tl dr-scope" role="tablist" aria-label="Dry run scope">{[["one", `This ${noun}`], ["all", "All provisions"]].map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={scope === k} className={"bd-t" + (scope === k ? " on" : "")} onClick={() => { setScope(k); rerun({ scope: k }); }}>{l}</button>)}</div>
-      <p className="dr-p">{scope === "one" ? `Test this ${noun} on its own. You'll see the EOB next to the calculation sheet.` : "Test every active rule of this rule type against the entity, in the order the rule engine would run them."}</p>
       <fieldset className="dr-rad"><legend className="dsf-l">Example EOB</legend>
         {opts.length > 0 && !opts[0].own && <p className="muted small dr-rp">No EOB on file for {contract.masterPayer}, so these use other contracts' procedures at {contract.masterPayer}'s rates.</p>}
-        {source === "custom" && (
-          <div className="dr-ro on dr-ro-own">
+        {opts.map((o) => {
+          const on = source === "historic" && pick === o.id;
+          return (
+            <div key={o.id} className={"dr-ro" + (on ? " on" : "")}>
+              <label className="dr-ro-l">
+                <input type="radio" name={"eob-" + contract.id} checked={on} onChange={() => { setSource("historic"); setPick(o.id); rerun({ eob: o }); }} />
+                <span className="dr-rt"><span className="b">{o.title}{o.own && <span className="dr-own"> · {contract.masterPayer}</span>}</span><span className="muted small">{o.lines.map((l) => l.cpt + (l.units > 1 ? " ×" + l.units : "") + (o.cq ? " CQ" : "")).join(", ")}</span></span>
+              </label>
+            </div>
+          );
+        })}
+        {hasCustom && (
+          <div className={"dr-ro dr-ro-own" + (source === "custom" ? " on" : "")} onClick={(e) => { if (source !== "custom" && !e.target.closest("select, input, button")) { setSource("custom"); rerun({ eob: custom() }); } }}>
             <span className="dr-rt grow">
-              <span className="dr-own-h"><span className="b">Your example{fromId && opts.find((o) => o.id === fromId) ? <span className="dr-own"> · from {opts.find((o) => o.id === fromId).title}</span> : null}</span><button className="link small" title="Go back to the historic EOB" onClick={() => { setSource("historic"); const o = opts.find((x) => x.id === fromId) || opts.find((x) => x.id === pick); if (o) { setPick(o.id); rerun({ eob: o }); } }}>Discard</button></span>
+              <span className="dr-own-h"><span className="dr-own-hl"><input type="radio" name={"eob-" + contract.id} checked={source === "custom"} onChange={() => { setSource("custom"); rerun({ eob: custom() }); }} aria-label="Your example" /><span className="b">Your example</span></span><button className="link small" title="Go back to the historic EOB" onClick={() => { setHasCustom(false); setSource("historic"); const o = opts.find((x) => x.id === pick) || opts[0]; if (o) { setPick(o.id); rerun({ eob: o }); } }}>Remove</button></span>
               <span className="dr-own-ex">
                 {lines.map((l, i2) => (
                   <span key={i2} className="dr-pl">
@@ -3969,27 +4083,9 @@ function DryRunLauncher({ rule, contract, isProv, noun, onOpen, last, init }) {
             </span>
           </div>
         )}
-        {opts.map((o) => {
-          const on = source === "historic" && pick === o.id;
-          return (
-            <div key={o.id} className={"dr-ro" + (on ? " on" : "")}>
-              <label className="dr-ro-l">
-                <input type="radio" name={"eob-" + contract.id} checked={on} onChange={() => { setSource("historic"); setPick(o.id); rerun({ eob: o }); }} />
-                <span className="dr-rt"><span className="b">{o.title}{o.own && <span className="dr-own"> · {contract.masterPayer}</span>}</span><span className="muted small">{o.lines.map((l) => l.cpt + (l.units > 1 ? " ×" + l.units : "") + (o.cq ? " CQ" : "")).join(", ")}</span></span>
-              </label>
-              {on && <button className="link small dr-edit" onClick={() => { const ls = seedLines(o); setLines(ls); setCq(!!o.cq); setFromId(o.id); setSource("custom"); rerun({ eob: custom(ls, !!o.cq) }); }}><Pencil size={13} />Edit procedures</button>}
-            </div>
-          );
-        })}
+        {!hasCustom && <DsBtn kind="tertiary" className="pe-add" prefix={<Plus size={16} />} onClick={() => { const o = opts.find((x) => x.id === pick) || opts[0]; const ls = seedLines(o); setLines(ls); setCq(!!(o && o.cq)); setHasCustom(true); setSource("custom"); rerun({ eob: custom(ls, !!(o && o.cq)) }); }}>Your example</DsBtn>}
       </fieldset>
       {!init && <DsBtn kind="primary" className="dr-run" disabled={!eob || !eob.lines.length} prefix={<Play size={14} />} onClick={() => onOpen({ scope, eob })}>Run dry run</DsBtn>}
-      {last && !init && (
-        <div className="drv-sum ok">
-          <h4 className="drv-lt">Test complete</h4>
-          <span>{last.text}</span>
-          <button className="link" onClick={() => onOpen(last.args)}>Open the dry run</button>
-        </div>
-      )}
     </div>
   );
 }
@@ -4016,18 +4112,22 @@ function StepJump({ steps, current, onPick }) {
   );
 }
 function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitDry }) {
+  useAlloc(); /* the dry run re-allocates when the practice setting changes */
   const isProv = type === "provisions";
   const noun = isProv ? "provision" : "rule";
   const [rules, setRules] = useState(() => [seed && seed.rule ? seed.rule : newRule(type, 0)]);
   const [active, setActive] = useState(rules[0].id);
   const [navOff, setNavOff] = useState(false), [navW, setNavW] = useState(300);
   const seedDry = useMemo(() => (seed && seed.dry && seed.rule ? (() => { const sc = contracts.find((x) => x.id === seed.rule.scope); const opts0 = sc ? eobOptionsFor(sc, "sample") : []; const eob = (seed.rule.calc.kind === "mod" && opts0.find((o) => o.cq)) || opts0[0]; return eob ? { scope: "all", eob, id: seed.rule.id } : null; })() : null), []); // eslint-disable-line
-  const [panel, setPanel] = useState(seedDry ? "test" : "preview"), [panW, setPanW] = useState(null), [lastTab, setLastTab] = useState("preview");
+  const [panel, setPanel] = useState("preview"), [panW, setPanW] = useState(null), [lastTab, setLastTab] = useState("preview");
   const [grpOpen, setGrpOpen] = useState(true);
   const [secOpen, setSecOpen] = useState({ general: true, desc: true, cond: true, calc: true, dates: true });
   const [touched, setTouched] = useState({});
   const [step, setStep] = useState("build");
   const [drv, setDrv] = useState(seedDry), [lastRun, setLastRun] = useState({});
+  const [calcW, setCalcW] = useState(null); /* null = EOB and sheet share the space equally; dragging the sheet edge sets a width */
+  const calcRef = useRef(null); const [calcMeasured, setCalcMeasured] = useState(0);
+  useEffect(() => { const m = () => { if (calcRef.current) setCalcMeasured(calcRef.current.offsetWidth); }; m(); const t = setTimeout(m, 500); window.addEventListener("resize", m); return () => { clearTimeout(t); window.removeEventListener("resize", m); }; }, [drv, calcW]);
   const [phase, setPhase] = useState(null);
   /* collapse / expand0 / expand1: the editor folds to the left when a dry run starts */
   const bodyRef = useRef(null);
@@ -4042,6 +4142,7 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
   const add = () => { const r = newRule(type, rules.length, true); setRules((rs) => [...rs, r]); setActive(r.id); scrollTo(r.id); };
   const remove = (id) => { const rest = rules.filter((r) => r.id !== id); if (!rest.length) return; setRules(rest); if (active === id) setActive(rest[0].id); };
   const dup = (r) => { const d = { ...r, id: "nr" + Date.now(), title: r.title ? r.title + " (copy)" : "" }; setRules((rs) => [...rs, d]); setActive(d.id); setTimeout(() => { const el = document.getElementById("ed-" + d.id); if (el && el.scrollIntoView) el.scrollIntoView({ block: "start", behavior: "smooth" }); }, 60); };
+  const ONE = true; /* one provision at a time: each section is its own card, the name lives in General */
   const S = (k, title, body) => (
     <div className="pb-sec">
       <button type="button" className="pb-sh" aria-expanded={secOpen[k]} onClick={() => setSecOpen({ ...secOpen, [k]: !secOpen[k] })}><ChevronRight size={16} className={secOpen[k] ? "rot" : ""} aria-hidden="true" />{title}</button>
@@ -4055,7 +4156,7 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
   const calcK = CALC_KINDS.find((x) => x[0] === cur.calc.kind);
   const fakeTerm = { summary: cur.explain || sent.then, when: sent.when, then: sent.then, category: cur.calc.kind === "appeal" ? "Appeals" : "Rate" };
   const mx = isProv && c ? mathOf(c, fakeTerm, null) : null;
-  const NAV_MIN = 180, navNow = panel === "test" ? NAV_MIN : navW; /* while testing, the list shrinks to its smallest open width */
+  const NAV_MIN = 180, navNow = navW; /* while testing, the list shrinks to its smallest open width */
   const panelW = panW || 440; /* one width for Preview, JSON and Test until the user drags it */
   const json = JSON.stringify({ type: isProv ? "contract_provision" : slug(type), title: cur.title || `Untitled ${noun}`, priority: cur.priority === "" ? null : Number(cur.priority), scope: c ? { contract: c.number, payer: c.masterPayer } : null, effective: { start: cur.start || null, end: cur.end || null }, conditions: { match: cur.match.toLowerCase(), rules: cur.conds.filter((x) => x.field) }, [isProv ? "calculation" : "action"]: isProv ? { kind: cur.calc.kind, value: cur.calc.value === "" ? null : Number(cur.calc.value), unit: calcK ? calcK[2] : null } : { name: cur.calc.kind }, reason: cur.reason, explanation: cur.explain }, null, 2);
   const testN = c ? CLAIMS.filter((d) => (c.plans || []).some((p) => p.plan === d.plan)).length : 0;
@@ -4068,15 +4169,16 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
     const upC = (i, patch) => upR({ conds: r.conds.map((x, k) => (k === i ? { ...x, ...patch } : x)) });
     const showE = (f) => touched[r.id + f];
     return (
-          <section key={r.id} id={"ed-" + r.id} className={"bd-card pb-card" + (r.id === cur.id ? " act" : "")} aria-label={(r.title || `Untitled ${noun}`) + (r.id === cur.id ? ", selected" : "")} onMouseDown={() => setActive(r.id)} onFocusCapture={() => setActive(r.id)}>
-            <div className="pb-ch">
+          <section key={r.id} id={"ed-" + r.id} className={ONE ? "pb-card one" : "bd-card pb-card" + (r.id === cur.id ? " act" : "")} aria-label={(r.title || `Untitled ${noun}`) + (!ONE && r.id === cur.id ? ", selected" : "")} onMouseDown={() => setActive(r.id)} onFocusCapture={() => setActive(r.id)}>
+            {ONE ? (!panel && <div className="pb-one-bar"><DsBtn kind="tertiary" prefix={<Eye size={16} />} onClick={() => setPanel(lastTab)}>Show preview</DsBtn></div>) : <div className="pb-ch">
               <input className="pb-title" placeholder={`Untitled ${noun}`} aria-label="Name" value={r.title} onChange={(e) => upR({ title: e.target.value })} />
               <span className="grow" />
               {!panel && <DsBtn kind="tertiary" prefix={<Eye size={16} />} onClick={() => setPanel(lastTab)}>Show preview</DsBtn>}
               <button className="icon" aria-label="Duplicate" title="Duplicate" onClick={() => dup(r)}><Copy size={16} /></button>
-            </div>
+            </div>}
             {S("general", "General", (
               <div className="fxg">
+                {ONE && <DsField wide label="Name" value={r.title} placeholder={`Untitled ${noun}`} onChange={(v) => upR({ title: v })} />}
                 <DsField label="Rule ID" value="Assigned when published" disabled />
                 <DsField label="Rule Type" type="select" value={typeLabel} options={[typeLabel]} disabled />
                 <DsField label="Priority" value={r.priority} placeholder="0 runs first" onChange={(v) => upR({ priority: v.replace(/[^\d]/g, "") })} />
@@ -4125,25 +4227,33 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
   const runSummary = (r, args) => { const res = chainForSheet(orderedRules(r, c, args.scope), c, args.eob); const m = res.steps.find((s2) => s2.r.isNew); return { res, variance: 0, args, eob: eobAtExpected(args.eob, res, c), text: `${m && m.met ? "Applied to" : "Did not apply to"} ${args.eob.kind === "custom" ? "your example" : args.eob.title}. Expected allowed ${fmt(res.final)}.` }; };
   const drvRule = drv ? rules.find((x) => x.id === drv.id) || cur : null;
   const drvSum = drv && c ? runSummary(drvRule, drv) : null;
-  const pxCols = (collapsed) => { const W = bodyRef.current ? bodyRef.current.clientWidth : 1200; const nW = navOff ? 44 : 180, pW = panelW || 420; return collapsed ? `0px 0px ${W}px` : `${nW}px ${Math.max(0, W - nW - pW)}px ${pW}px`; };
+  const SHOW_LIST = false; /* creating several provisions at once is not needed for now */
+  const pxCols = (collapsed) => { const W = bodyRef.current ? bodyRef.current.clientWidth : 1200; const nW = !SHOW_LIST ? 0 : navOff ? 44 : 180, pW = panelW || 420; return collapsed ? `${SHOW_LIST ? "0px " : ""}0px ${W}px` : `${SHOW_LIST ? nW + "px " : ""}${Math.max(0, W - nW - pW)}px ${pW}px`; };
+  /* Dry run from the top bar: opens the full view on this provision with the contract's example EOB (the CQ one for PT/OTA) */
+  const startDry = () => {
+    if (!c) { setTouched({ ...touched, [cur.id + "scope"]: true }); toast("Choose a contract in Scope to dry run this provision"); return; }
+    const opts0 = eobOptionsFor(c, "sample"); const eob = (cur.calc.kind === "mod" && opts0.find((o) => o.cq)) || opts0[0];
+    if (eob) openDrv({ scope: "all", eob, id: cur.id });
+  };
   const openDrv = (args) => { if (drv) { setDrv(args); return; } setDrv(args); setPhase("collapse0"); requestAnimationFrame(() => requestAnimationFrame(() => setPhase("collapse"))); setTimeout(() => setPhase(null), 440); };
   const closeDrv = () => { if (seedDry && onExitDry) { onExitDry(); return; } if (phase) return; if (drv && drvSum) setLastRun({ ...lastRun, [drvRule.id]: { variance: 0, args: drvSum.args, text: drvSum.text } }); setPhase("expand0"); requestAnimationFrame(() => requestAnimationFrame(() => setPhase("expand1"))); setTimeout(() => { setDrv(null); setPhase(null); }, 420); };
-  const cols = phase === "collapse" || phase === "expand0" ? pxCols(true) : phase === "expand1" || phase === "collapse0" ? pxCols(false) : drv && !seedDry ? "minmax(0,1fr)" : drv ? "minmax(0,1fr)" : [navOff ? "44px" : navNow + "px", "minmax(0,1fr)", panel ? panelW + "px" : null].filter(Boolean).join(" ");
+  const cols = phase === "collapse" || phase === "expand0" ? pxCols(true) : phase === "expand1" || phase === "collapse0" ? pxCols(false) : drv && !seedDry ? "minmax(0,1fr)" : drv ? "minmax(0,1fr)" : [SHOW_LIST ? (navOff ? "44px" : navNow + "px") : null, "minmax(0,1fr)", panel ? panelW + "px" : null].filter(Boolean).join(" ");
   return (
     <div className="bd pb">
       <div className="bd-top pn">
-        <div className="pn-l"><h1 className="bd-title pn-t">{step === "review" ? `Submit ${isProv ? "provisions" : "rules"}` : seedDry ? `Dry run ${seed.rule.editOf}` : seed && seed.rule ? `Edit ${seed.rule.editOf}` : `Create New ${isProv ? "Provision" : "Rule"}`}</h1><button className="icon" aria-label="Copy link" title="Copy link" onClick={() => toast("Link copied")}><Link2 size={16} /></button></div>
-        {seedDry && <div className="pn-ctl"><button className="bd-rail-b" aria-label="Close the dry run" title="Close the dry run" onClick={closeDrv}><X size={18} /></button></div>}
-        {!seedDry && <div className="pn-ctl">
+        <div className="pn-l"><h1 className="bd-title pn-t">{step === "review" ? `Submit ${isProv ? "provisions" : "rules"}` : seedDry || drv ? <>Dry run <TestTip name={seedDry ? seed.rule.editOf : cur.title || (cur.editOf ? cur.editOf : "Untitled " + noun)} rule={drvRule || cur} contract={c} noun={noun} /></> : seed && seed.rule ? `Edit ${seed.rule.editOf}` : `Create New ${isProv ? "Provision" : "Rule"}`}</h1><button className="icon" aria-label="Copy link" title="Copy link" onClick={() => toast("Link copied")}><Link2 size={16} /></button></div>
+        {(seedDry || drv) && <div className="pn-ctl"><button className="bd-rail-b" aria-label="Close the dry run" title="Close the dry run" onClick={closeDrv}><X size={18} /></button></div>}
+        {!seedDry && !drv && <div className="pn-ctl">
           <StepJump steps={[{ k: "build", l: stepLabel, st: step === "build" ? "In progress" : "Done" }, { k: "review", l: "Submit", st: step === "review" ? "In progress" : "Pending" }]} current={step} onPick={(k) => (k === "review" ? goReview() : setStep("build"))} />
           <span className="pn-div" aria-hidden="true" />
           {step === "build" ? <DsBtn kind="destructive-tertiary" onClick={onCancel}>Cancel</DsBtn> : <DsBtn kind="tertiary" prefix={<ArrowLeft size={16} />} onClick={() => setStep("build")}>Back</DsBtn>}
+          {step === "build" && isProv && <DsBtn kind="secondary" prefix={<Play size={15} />} onClick={startDry} title={c ? "Test this provision on a sample claim" : "Choose a contract in Scope to test"}>Dry run</DsBtn>}
           {step === "build" ? <DsBtn kind="primary" onClick={goReview} suffix={<ArrowRight size={16} />}>Continue</DsBtn>
             : <DsBtn kind="primary" onClick={submit} suffix={<Send size={15} />}>Submit ({rules.length})</DsBtn>}
         </div>}
       </div>
       <div ref={bodyRef} className={"bd-body pb-body" + (phase ? " anim" : "") + (phase === "collapse" || phase === "expand0" ? " folded" : "")} style={{ gridTemplateColumns: cols }}>
-        {drv && !phase ? null : navOff ? (
+        {!SHOW_LIST || (drv && !phase) ? null : navOff ? (
           <nav className="bd-rail" aria-label={`New ${noun}s, collapsed`}><button type="button" className="bd-rail-b" aria-label={`Show the list of new ${noun}s`} title="Show the list" onClick={() => setNavOff(false)}><PanelLeftOpen size={18} /></button></nav>
         ) : (
           <nav className="bd-nav pb-nav" aria-label={`New ${noun}s`}>
@@ -4190,12 +4300,12 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
         {panel && (
           <aside className="bd-panel pb-panel" aria-label="Preview">
             {!drv && <PbResizer side="left" label="Resize the preview" value={panelW} min={320} max={760} onChange={(v) => setPanW(v)} />}
-            <div className="bd-ph" hidden={!!seedDry}>
-              <div className="bd-tl" role="tablist">{(seedDry ? [["test", "Test"]] : [["preview", "Preview"], ["json", "JSON"], ["test", "Test"]]).map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={panel === k} className={"bd-t" + (panel === k ? " on" : "")} onClick={() => { if (drv && k !== "test") closeDrv(); setPanel(k); }}>{l}</button>)}</div>
+            <div className="bd-ph" hidden={!!(seedDry || drv)}>
+              <div className="bd-tl" role="tablist">{(seedDry || drv ? [] : [["preview", "Preview"], ["json", "JSON"]]).map(([k, l]) => <button key={k} type="button" role="tab" aria-selected={panel === k} className={"bd-t" + (panel === k ? " on" : "")} onClick={() => { if (drv && k !== "test") closeDrv(); setPanel(k); }}>{l}</button>)}</div>
               <span className="grow" />{drv ? <button type="button" className="bd-rail-b" aria-label="Close the dry run" title="Close the dry run" onClick={closeDrv}><X size={18} /></button> : <button type="button" className="bd-rail-b" aria-label="Close the preview" title="Close the preview" onClick={() => { setLastTab(panel); setPanel(null); }}><X size={18} /></button>}
             </div>
             <div className="bd-pad">
-              {panel === "preview" && (
+              {panel === "preview" && !drv && (
                 <div className="pv-card pv2">
                   <div className="pv2-top"><div className="pv2-ttl"><div className="pv2-eye">{isProv ? "Provision" : typeLabel}<span className="pv2-dot" />{sent.kindLabel}</div><div className="pv2-name">{cur.title || `Untitled ${noun}`}</div></div></div>
                   <div className="pv2-rule"><span className="pv2-k if"><ListFilter size={14} />If</span><span className="pv2-v">{sent.when}</span><span className="pv2-k then"><ArrowRight size={14} />Then</span><span className="pv2-v">{sent.then}</span></div>
@@ -4205,16 +4315,15 @@ function RuleBuilder({ type, contracts, onCancel, onSubmit, toast, seed, onExitD
                 </div>
               )}
               {panel === "json" && <pre className="pb-json">{json}</pre>}
-              {panel === "test" && !drv && <DryRunLauncher key={cur.id + (c ? c.id : "")} rule={cur} contract={c} isProv={isProv} noun={noun} last={lastRun[cur.id]} onOpen={(args) => openDrv({ ...args, id: cur.id })} />}
-              {panel === "test" && drv && drvSum && (
-                <div className={"drs" + (phase === "collapse0" || phase === "expand1" ? " narrow" : "") + (phase === "collapse0" ? " entering" : "") + (phase === "expand0" || phase === "expand1" ? " leaving" : "")}>
+              {drv && drvSum && (
+                <div style={phase ? undefined : { gridTemplateColumns: calcW ? `300px minmax(240px,1fr) ${calcW}px` : "300px minmax(240px,1fr) minmax(240px,1fr)" }} className={"drs" + (phase === "collapse0" || phase === "expand1" ? " narrow" : "") + (phase === "collapse0" ? " entering" : "") + (phase === "expand0" || phase === "expand1" ? " leaving" : "")}>
                   <div className="drs-c drs-l"><DryRunLauncher key={"run" + drv.id} init={drv} rule={drvRule} contract={c} isProv={isProv} noun={noun} last={drvSum} onOpen={(args) => setDrv({ ...args, id: drv.id })} /></div>
                   <section className="drs-c drs-eob" aria-label="EOB">
                     <div className="drv-ph"><span className="b">EOB</span></div>
                     <div className="drv-pdf"><EobDoc eob={drvSum.eob} /></div>
                   </section>
-                  <section className="drs-c drs-calc" aria-label="Calculation sheet">
-                    <div className="drv-ph"><span className="b">Calculation</span><span className="grow" /><DsBtn kind="secondary" prefix={<Download size={15} />} onClick={() => { downloadDryRunXlsx(drvSum.res, drvSum.eob, drvRule, c, drv.scope === "all" && sheetModel(drvSum.res).ran.length >= 2 ? chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob).final : null); toast("Downloaded the Excel output"); }}>Download Excel</DsBtn></div>
+                  <section ref={calcRef} className="drs-c drs-calc" aria-label="Calculation sheet"><PbResizer side="left" label="Resize the calculation sheet" value={calcW || calcMeasured || 535} min={360} max={1040} onChange={setCalcW} />
+                    <div className="drv-ph"><span className="b">Calculation</span><AllocInfo gear /><span className="grow" /><DsBtn kind="secondary" prefix={<Download size={15} />} onClick={() => { downloadDryRunXlsx(drvSum.res, drvSum.eob, drvRule, c, drv.scope === "all" && sheetModel(drvSum.res).ran.length >= 2 ? chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob).final : null); toast("Downloaded the Excel output"); }}>Download Excel</DsBtn></div>
                     <CalcBook key={drv.eob.id + drv.scope + JSON.stringify(drv.eob.lines.map((l) => [l.cpt, l.units]))} res={drvSum.res} rev={drv.scope === "all" && sheetModel(drvSum.res).ran.length >= 2 ? chainForSheet(orderedRules(drvRule, c, "all").slice().reverse(), c, drv.eob).final : null} />
                   </section>
                 </div>
@@ -4303,7 +4412,7 @@ function ProvisionDetail({ row, rows, contracts, statusOf, onStatus, notes = [],
               {sec("structure", "Structure", <>
                 <div className="st-blk">
                   <span className="st-chip trig"><LogIn size={14} />Trigger</span>
-                  <div className="st-tx">An EOB or remittance (835) is posted for a claim on {c.masterPayer} → provisions run in priority order to work out the expected allowed.</div>
+                  <div className="st-tx">A claim is created or submitted for {c.masterPayer} → provisions run in priority order to work out the expected allowed. When the remittance (835) posts, the paid amount is compared with it to flag underpayments.</div>
                 </div>
                 <div className="st-blk">
                   <div className="st-hd"><span className="st-chip"><ListFilter size={14} />Conditions: When</span><span className="grow" />{(t.source || t.page || t.section) && <button className="st-doc" aria-label="Show the clause in the contract" title={t.section ? "Section " + t.section : "Show the clause"} onClick={() => toast(t.section ? `Section ${t.section} of ${c.number}` : "Clause in the contract")}><FileText size={16} /></button>}</div>
@@ -4976,11 +5085,12 @@ function ClaimFlyout({ d, onClose, startAppeal, openDoc }) {
           <div><div className="k">Paid on 835</div><div className="v">{fmt(d.paid)}</div></div>
           <div><div className="k">Variance</div><div className={"v" + (d.variance ? " neg" : "")}>{d.variance ? "-" + fmt(d.variance) : fmt(0)}</div></div>
         </div>
-        <table className="tbl compact"><thead><tr><th>CPT</th><th>Service</th><th className="r">Units</th><th className="r">Expected</th><th className="r">Paid</th><th className="r">Variance</th></tr></thead>
-          <tbody>{d.lines.map((l, i) => { const e = d.lineExp[i]; const v = e == null ? null : r2(e - l.paid); return (
-            <tr key={i}><td className="b">{l.cpt}{l.cq ? <Chip tone="grey">CQ</Chip> : null}</td><td>{CPT[l.cpt]}</td><td className="r">{l.units}</td><td className="r">{e == null ? "n/a" : fmt(e)}</td><td className="r">{fmt(l.paid)}</td><td className={"r" + (v > 0.005 ? " neg b" : "")}>{v == null ? "" : v > 0.005 ? "-" + fmt(v) : fmt(0)}</td></tr>); })}</tbody></table>
+        <table className="tbl compact"><thead><tr><th>CPT</th><th>Service</th><th className="r">Units</th><th className="r" title="Expected allowed spread across the lines for CPT-level reporting. Underpayments are flagged on the visit total.">Expected (allocated) <AllocInfo /></th><th className="r" title="As the payer reported it on the 835">Paid</th>{d.pr ? <th className="r">Patient resp.</th> : null}</tr></thead>
+          <tbody>{d.lines.map((l, i) => { const e = d.lineExp[i]; return (
+            <tr key={i}><td className="b">{l.cpt}{l.cq ? <Chip tone="grey">CQ</Chip> : null}</td><td>{CPT[l.cpt]}</td><td className="r">{l.units}</td><td className="r">{e == null ? "n/a" : fmt(e)}</td><td className="r">{fmt(l.paid)}</td>{d.pr ? <td className="r">{fmt(l.pr || 0)}</td> : null}</tr>); })}</tbody></table>
+        <div className="muted small cl-alloc">Underpayments are checked on the visit total ({fmt(d.expected || 0)} expected vs {fmt(d.paid)} paid{d.pr ? ` + ${fmt(d.pr)} patient responsibility (${d.prReason || "PR"})` : ""}). Line amounts are allocated for reporting; payers may allocate or bundle differently.</div>
         {d.trace && (
-          <div className="trc"><div className="b">How expected allowed was calculated</div>
+          <div className="trc"><div className="b">How expected allowed was calculated</div><div className="muted small">Set when the claim was created, from its procedures and the contract. The remittance is compared with it when it posts.</div>
             <div className="trc-r"><span className="muted">Starting amount</span><span className="mono">{fmt(d.trace.start)}</span></div>
             {d.trace.steps.map((s2, i) => <div key={i} className={"trc-r" + (s2.met ? "" : " off")}><span><span className="ch-pri">{s2.r.priority}</span> {s2.r.title}<span className="muted small"> · {s2.met ? s2.how : s2.why}</span></span><span className="mono">{s2.met ? fmt(s2.after) : ""}</span></div>)}
             <div className="trc-r trc-t"><span>Expected allowed</span><span className="mono">{fmt(d.trace.final)}</span></div>
@@ -5892,7 +6002,7 @@ function ConnectionsPage({ contracts, claims, createdTerms, ruleOn }) {
         <tbody>
           <tr><td className="b">Billing calculator</td><td>Clinicians pick CPT codes from treatment minutes.</td><td>Folds into the new EMR charge capture. Expected allowed comes from the repository.</td><td><Chip tone="rust">Retire</Chip></td></tr>
           <tr><td className="b">Excel Contract Grid and manual validation</td><td>Two people validate contracts for the whole company.</td><td>Athelas AI reads the contract, a reviewer approves flagged items, and the QA record is kept.</td><td><Chip tone="rust">Retire</Chip></td></tr>
-          <tr><td className="b">Syntellis Axiom, claim level</td><td>Models expected reimbursement from payer contracts. Waystar pushes CPTs to it.</td><td>Expected allowed is calculated per claim line at posting and compared with the 835.</td><td><Chip tone="rust">Not needed</Chip></td></tr>
+          <tr><td className="b">Syntellis Axiom, claim level</td><td>Models expected reimbursement from payer contracts. Waystar pushes CPTs to it.</td><td>Expected allowed is calculated per claim line when the claim is created and compared with the 835 when it posts.</td><td><Chip tone="rust">Not needed</Chip></td></tr>
           <tr><td className="b">Syntellis Axiom, planning</td><td>Budgeting and forecasting for finance.</td><td>Receives expected allowed and variance as a feed. Finance keeps its tool.</td><td><Chip tone="teal">Keep, integrate</Chip></td></tr>
         </tbody></table></div>
       <div className="panel">
@@ -6107,6 +6217,47 @@ function AssistantPanel({ context, prompts = [], onClose }) {
 
 /* ---------- Pricing claims with provisions (one engine for the dry run and the claims on the scenario contracts) ----------
    Active, published provisions run in priority order; a provision only runs when the date of service is inside its dates. */
+/* ---------- Allocation method (documented, one practice-wide setting) ----------
+   Visit totals decide underpayments. Line amounts are allocated for CPT-level reporting only. */
+const ALLOC = { basis: "rvu", subs: new Set() };
+const setAllocBasis = (b) => { ALLOC.basis = b; ALLOC.subs.forEach((f) => f(b)); };
+function useAlloc() { const [b, setB] = useState(ALLOC.basis); useEffect(() => { ALLOC.subs.add(setB); return () => { ALLOC.subs.delete(setB); }; }, []); return b; }
+const ALLOC_BASES = [["rvu", "Total RVUs × units"], ["charges", "Gross charges"], ["contract", "Contracted rates × units"]];
+const ALLOC_TABLE = [["Flat per visit", "Visit amount spread by the setting below (default Total RVUs × units)"], ["Lesser of visit or FFS", "Contracted FFS rates × units"], ["FFS with MPPR", "PE RVU ranking and PE reduction"], ["Per visit with carve-outs", "Carve-outs at their contracted amounts; the bundled visit amount spread by the setting below"], ["Four-unit maximum", "Highest contracted unit rates"], ["MPPR with four-unit maximum", "Contractual cap first, then MPPR, per contract"], ["$0 contracted lines (for example bundled codes)", "Receive no allocation"]];
+const totRvuOf = (cpt) => { const r = RVUS.find((x) => x.cpt === cpt); return r ? (r.work || 0) + (r.pe || 0) + (r.mp || 0) : 0; };
+/* spread a visit-level amount over the lines: carve-outs keep their amounts; a flat/bundled amount follows the setting; a "lesser of" cap follows contracted FFS */
+function spreadVisit(d, steps, final, contractLines, flatSrc) {
+  const carve = d.lines.map(() => 0);
+  steps.forEach((s2) => { if (!s2.met) return; const k = s2.r.calc.kind, v = Number(s2.r.calc.value) || 0;
+    if (k === "carve") { const codes = ((s2.r.conds.find((x) => x.field === "CPT code") || {}).value || "97750").split(/,\s*/); d.lines.forEach((l, li) => { if (codes.includes(l.cpt)) carve[li] += v * l.units; }); }
+    if (k === "carve2") d.lines.forEach((l, li) => { if (l.cpt === "97545") carve[li] += 250 * l.units; if (l.cpt === "97546") carve[li] += 100 * l.units; }); });
+  const rest = r2(final - carve.reduce((a, b) => a + b, 0));
+  const anyRate = d.lines.some((l, li) => !carve[li] && (contractLines[li] || 0) > 0);
+  const w = d.lines.map((l, li) => { if (carve[li]) return 0; const cw = contractLines[li] || 0;
+    if (anyRate && cw === 0) return 0; /* $0 contracted lines (e.g. bundled codes) receive no allocation */
+    if (!flatSrc || ALLOC.basis === "contract") return cw || l.billed || 0;
+    if (ALLOC.basis === "charges") return l.billed || 0;
+    return totRvuOf(l.cpt) * l.units || cw || 0; });
+  const spread = w.some((x) => x > 0) ? allocate(Math.max(0, rest), w) : d.lines.map(() => 0);
+  return d.lines.map((_, li) => r2(carve[li] + spread[li]));
+}
+function AllocInfo({ gear }) {
+  const basis = useAlloc(); const ref = useRef(null); const [pos, setPos] = useState(null);
+  useEffect(() => { if (!pos) return undefined; const close = (e) => { if (!(e.target.closest && (e.target.closest(".alloc-pop") || e.target.closest(".alloc-i")))) setPos(null); }; document.addEventListener("mousedown", close); return () => document.removeEventListener("mousedown", close); }, [pos]);
+  const open = (e) => { e.stopPropagation(); if (pos) { setPos(null); return; } const r = ref.current.getBoundingClientRect(); const up = r.bottom + 440 > window.innerHeight; setPos({ left: Math.max(12, Math.min(window.innerWidth - 452, r.left - 12)), ...(up ? { bottom: window.innerHeight - r.top + 6 } : { top: r.bottom + 6 }) }); };
+  return (
+    <>
+      <button ref={ref} type="button" className={"alloc-i" + (gear ? " gear" : "")} aria-label={gear ? "Calculation settings" : "Allocation method"} title={gear ? "Calculation settings" : "Allocation method"} aria-expanded={!!pos} onClick={open}>{gear ? <Settings size={15} /> : <Info size={13} />}</button>
+      {pos && <div className="alloc-pop" role="dialog" aria-label="Allocation method" style={pos} onClick={(e) => e.stopPropagation()}>
+        <div className="b">Allocation method</div>
+        <div className="muted small">Underpayments are checked on the visit total. Line amounts are allocated this way for CPT-level reporting.</div>
+        <table className="alloc-t"><thead><tr><th>Reimbursement scenario</th><th>Methodology</th></tr></thead><tbody>{ALLOC_TABLE.map(([a, b]) => <tr key={a}><td>{a}</td><td>{b}</td></tr>)}</tbody></table>
+        <label className="dsf"><span className="dsf-l">Spread visit-level amounts by</span><span className="dsf-box"><select value={basis} onChange={(e) => setAllocBasis(e.target.value)}>{ALLOC_BASES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select><ChevronDown size={16} className="dsf-ic" /></span></label>
+        <div className="muted small">Applies to the whole practice. Visit totals do not change.</div>
+      </div>}
+    </>
+  );
+}
 function runChain(rules, c, d) {
   const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan && (!x.cpt || x.cpt === "All PT codes" || x.cpt === "n/a"));
   const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
@@ -6125,17 +6276,7 @@ function runChain(rules, c, d) {
   /* line amounts: unit-priced visits keep each line's units; visit-level results are spread over the lines by their starting value */
   let lines;
   if (st.visit == null && !st.extra) lines = d.lines.map((_, li) => r2(st.units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0)));
-  else {
-    /* carved-out codes keep their own amounts; the visit amount is spread over the other lines */
-    const carve = d.lines.map(() => 0);
-    steps.forEach((s2) => { if (!s2.met) return; const k = s2.r.calc.kind, v = Number(s2.r.calc.value) || 0;
-      if (k === "carve") { const codes = ((s2.r.conds.find((x) => x.field === "CPT code") || {}).value || "97750").split(/,\s*/); d.lines.forEach((l, li) => { if (codes.includes(l.cpt)) carve[li] += v * l.units; }); }
-      if (k === "carve2") d.lines.forEach((l, li) => { if (l.cpt === "97545") carve[li] += 250 * l.units; if (l.cpt === "97546") carve[li] += 100 * l.units; }); });
-    const rest = r2(final - carve.reduce((a, b) => a + b, 0));
-    const w = d.lines.map((l, li) => (carve[li] ? 0 : units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0) || l.billed));
-    const spread = w.some((x) => x > 0) ? allocate(Math.max(0, rest), w) : d.lines.map(() => 0);
-    lines = d.lines.map((_, li) => r2(carve[li] + spread[li]));
-  }
+  else lines = spreadVisit(d, steps, final, d.lines.map((_, li) => units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0)), !!flatRow || steps.some((s2) => s2.met && s2.r.calc.kind === "flat"));
   return { start, final, lines, steps };
 }
 function provisionRules(c, off) {
@@ -6199,13 +6340,21 @@ function makeScenarioClaims() {
         lines: spec.map(([cpt, units]) => ({ cpt, units, cq: false, billed: r2((CHARGE_MASTER[cpt] || 60) * units) })),
       };
       const truth = priceWithProvisions(claim, c, null);
-      let paidTotal = truth.final, pattern = null;
+      let paidTotal = truth.final, pattern = null, paidLines = truth.lines.slice();
       if (bad) {
-        pattern = SEN_OK(c, claim, truth);
-        if (pattern) paidTotal = pattern.paid;
+        /* the payer's mistake is worked out before sequestration; sequestration then applies to what the payer allowed */
+        const allRules = provisionRules(c, null), seq = allRules.find((r) => r.calc.kind === "seq");
+        const base = seq ? runChain(allRules.filter((r) => r !== seq), c, claim) : truth;
+        pattern = SEN_OK(c, claim, base, seq ? allRules.filter((r) => r !== seq) : allRules);
+        if (pattern) {
+          const f = seq ? 1 - 0.8 * (Number(seq.calc.value) || 2) / 100 : 1;
+          let pl = pattern.lines ? pattern.lines.slice() : null;
+          if (!pl) { pl = base.lines.slice(); const sh = r2(base.final - pattern.paid); if (sh > 0.005) { const li = pattern.line ? claim.lines.findIndex((l) => l.cpt === pattern.line) : -1; if (li >= 0) pl[li] = r2(pl[li] - sh); else { const cut = allocate(sh, base.lines.map((x) => x || 0)); pl = pl.map((x, i) => r2(x - cut[i])); } } }
+          paidLines = pl.map((x) => r2(x * f)); paidTotal = r2(paidLines.reduce((a, x) => a + x, 0));
+          pattern = { ...pattern, line: null };
+        }
       }
-      let paidLines = truth.lines.slice();
-      const short = r2(truth.final - paidTotal);
+      const short = 0;
       if (short > 0.005) {
         const li = pattern && pattern.line ? claim.lines.findIndex((l) => l.cpt === pattern.line) : -1;
         if (li >= 0) paidLines[li] = r2(paidLines[li] - short);
@@ -6219,17 +6368,24 @@ function makeScenarioClaims() {
       out.push(claim); n++;
     }
   });
+  /* patient responsibility example: the 835 pays $0 and the allowed amount goes to the deductible (PR-1); not an underpayment */
+  { const c = MORE_CONTRACTS.find((x) => x.id === "granite"); if (c) { const p = c.plans[0], facs = FACILITIES.filter((f) => String(p.states || "CT").split(/,\s*/).includes(f.state));
+    const claim = { id: "CLM-26-" + (51000 + n * 7), patient: "R.D.", pid: "PT-53190", dos: "2026-10-20", facility: (facs[0] || FACILITIES[0]).name, state: "CT", planKey: SCEN_PLAN.granite, plan: p.plan, master: c.masterPayer, contractId: c.id, group: p.payerGroup, apptType: "Follow-up", cq: false, remitDate: "2026-11-10", remitId: "835-919901", lines: [["97110", 2], ["97140", 1], ["97112", 1]].map(([cpt, units]) => ({ cpt, units, cq: false, billed: r2((CHARGE_MASTER[cpt] || 60) * units) })) };
+    const truth = priceWithProvisions(claim, c, null);
+    claim.lines.forEach((l, i) => { l.paid = 0; l.pr = truth.lines[i] || 0; });
+    claim.pattern = null; claim.billed = r2(claim.lines.reduce((s2, l) => s2 + l.billed, 0)); claim.paid = 0; claim.pr = truth.final; claim.prReason = "PR-1 Deductible";
+    claim.name = "Rosa Delgado"; claim.provider = PROVIDERS[0]; claim.assignee = null; out.push(claim); n++; } }
   return out;
 }
 /* the underpaid amount for a scenario's payer mistake, worked from the same engine */
-function SEN_OK(c, claim, truth) {
-  const key = SCEN_BAD[c.id], rules = provisionRules(c, null);
+function SEN_OK(c, claim, truth, rulesIn) {
+  const key = SCEN_BAD[c.id], rules = rulesIn || provisionRules(c, null);
   if (key === "flatshort") return { key, paid: truth.final - 10 };
   if (key === "capold") { const ffs = truth.start; return truth.final > 100 && ffs > 100 ? { key, paid: 100 } : null; }
   if (key === "mpprprimary") { const pe = (cpt) => RVUS.find((x) => x.cpt === cpt) || { pe: 0, share: 0 }; const top = claim.lines.map((l) => l.cpt).sort((a, b) => pe(b).pe - pe(a).pe)[0]; const rate = lineRate(c, claim, top) || 0; return { key, paid: truth.final - r2(0.5 * pe(top).share * rate), line: top }; }
   if (key === "workhard") { const l = claim.lines.find((x) => x.cpt === "97546"); return l && l.units >= 2 ? { key, paid: truth.final - 100, line: "97546" } : null; }
   if (key === "unitcut") { const kept = claim.lines.flatMap((l) => Array.from({ length: l.units }, () => ({ cpt: l.cpt, r: lineRate(c, claim, l.cpt) || 0 }))).sort((a, b) => b.r - a.r); return kept.length >= 4 ? { key, paid: truth.final - kept[3].r, line: kept[3].cpt } : null; }
-  if (key === "mpprorder") { const rev = [...rules].sort((a, b) => (a.calc.kind === "mppr" ? -1 : 1) - (b.calc.kind === "mppr" ? -1 : 1)); const alt = runChain(rev, c, claim).final; return alt < truth.final - 0.005 ? { key, paid: alt } : null; }
+  if (key === "mpprorder") { const rev = [...rules].sort((a, b) => (a.calc.kind === "mppr" ? -1 : 1) - (b.calc.kind === "mppr" ? -1 : 1)); const altR = runChain(rev, c, claim), alt = altR.final; return alt < truth.final - 0.005 ? { key, paid: alt, lines: altR.lines } : null; }
   return null;
 }
 const SCENARIO_CLAIMS = makeScenarioClaims();
@@ -6238,6 +6394,7 @@ Object.assign(PATTERN, SCEN_PATTERN);
 Object.entries(SCEN_PLAN).forEach(([cid, key]) => { const c = MORE_CONTRACTS.find((x) => x.id === cid); if (c) PLAN_META[key] = { plan: c.plans[0].plan, master: c.masterPayer, contractId: cid, group: c.plans[0].payerGroup, w: 0 }; });
 
 export default function App() {
+  const allocBasis = useAlloc();
   const [page, setPage] = useState("contracts");
   const [chapter, setChapter] = useState("load");
   const [rawContracts, setContracts] = useState(DEFAULT_CONTRACTS);
@@ -6282,7 +6439,7 @@ export default function App() {
   useEffect(() => { if (!upload && !appealIds && !feeFlow) setAiHook(null); }, [upload, appealIds, feeFlow]);
   const loaded = contracts.some((c) => c.id === "cascadia");
   const provOff = useMemo(() => { const off = {}; provRows(contracts, ruleOn).forEach((r) => { if (provStatus[r.id] === "Inactive") off[r.tid] = true; }); return off; }, [contracts, provStatus, ruleOn]);
-  const claims = useMemo(() => CLAIMS.map((c) => { const d = derive(c, contracts, ruleOn, appeals, provOff); if (assign[c.id] !== undefined) d.assignee = assign[c.id]; return d; }), [contracts, ruleOn, appeals, assign, provOff]);
+  const claims = useMemo(() => CLAIMS.map((c) => { const d = derive(c, contracts, ruleOn, appeals, provOff); if (assign[c.id] !== undefined) d.assignee = assign[c.id]; return d; }), [contracts, ruleOn, appeals, assign, provOff, allocBasis]);
   /* claims each provision changed (it ran and moved the amount) */
   const provHits = useMemo(() => {
     const m = {};
@@ -6377,7 +6534,7 @@ export default function App() {
   const building = page === "automations" && !!auView && auView.startsWith("new:");
   const crumb = page === "automations" && auView ? [{ l: "Automations", go: () => setAuView(null) }, { l: "Rules", go: () => setAuView(null) }, ...(auView.startsWith("new:") ? [{ l: auT === "provisions" ? "Provisions" : auT, go: () => { setSeed(null); setAuView(auT); } }, seed && seed.rule ? (seed.dry ? "Dry run " : "Edit ") + seed.rule.editOf : auT === "provisions" ? "Create New Provision" : "Create New Rule"] : auDetail && auT === "provisions" ? [{ l: "Provisions", go: () => setAuDetail(null) }, auDetail] : [auT === "provisions" ? "Provisions" : auT])] : appealIds ? ["Claims", appealIds.length === 1 ? appealIds[0] : "Appeal package"] : CRUMBS[page];
   const underAll = claims.filter((c) => c.status === "underpaid");
-  const baseContext = `Page: ${CRUMBS[page].join(" / ")}. Contracts on file: ${contracts.map((c) => `${c.masterPayer} (${c.plans.map((p) => p.plan + ", " + METHOD[p.method] + (p.discountPct ? " " + p.discountPct + "%" : "") + (p.flatRate ? " $" + p.flatRate : "")).join("; ")}; appeals due within ${c.disputeDays} days of remittance)`).join(" | ")}. Sample claims: ${claims.length}; underpaid: ${underAll.length} totalling ${fmt(underAll.reduce((s, c) => s + c.variance, 0))}; high recoverability and open: ${underAll.filter((c) => c.level === "High" && !c.appeal).length}; appeals filed: ${claims.filter((c) => c.appeal).length}. Featured claim ${HERO_ID}: ${hero ? hero.reason : ""} Expected allowed is calculated per claim line from the contract (fee schedule x rate, then escalator and PTA rules) and compared with the 835 at posting. Axiom: the billing calculator retires into the new EMR, Axiom is not needed for claim level expected reimbursement, and can stay for planning through a Databricks feed.`;
+  const baseContext = `Page: ${CRUMBS[page].join(" / ")}. Contracts on file: ${contracts.map((c) => `${c.masterPayer} (${c.plans.map((p) => p.plan + ", " + METHOD[p.method] + (p.discountPct ? " " + p.discountPct + "%" : "") + (p.flatRate ? " $" + p.flatRate : "")).join("; ")}; appeals due within ${c.disputeDays} days of remittance)`).join(" | ")}. Sample claims: ${claims.length}; underpaid: ${underAll.length} totalling ${fmt(underAll.reduce((s, c) => s + c.variance, 0))}; high recoverability and open: ${underAll.filter((c) => c.level === "High" && !c.appeal).length}; appeals filed: ${claims.filter((c) => c.appeal).length}. Featured claim ${HERO_ID}: ${hero ? hero.reason : ""} Expected allowed is calculated per claim line from the contract (fee schedule x rate, then escalator and PTA rules) when the claim is created or submitted, and compared with the 835 when it posts. Axiom: the billing calculator retires into the new EMR, Axiom is not needed for claim level expected reimbursement, and can stay for planning through a Databricks feed.`;
   const basePrompts = { contracts: [{ q: "Which payers have contracts on file?" }, { q: "How is expected allowed calculated?" }], connections: [{ q: "Do we still need Axiom?" }, { q: "Which teams use the contract?" }], fees: [{ q: "Which fee schedules are loaded?" }, { q: "Which contracts use the Medicare schedule?" }], hierarchy: [{ q: "Which payers have more than one plan?" }], documents: [{ q: "Which contracts have a document on file?" }], claims: [{ q: "Which underpaid claims should I appeal first?" }, { q: `Why was ${HERO_ID} flagged?` }], dashboards: [{ q: "Which payer is furthest from peers?" }, { q: "How much is at risk this month?" }, { q: "Why did the rate fall in October?" }] }[page] || [];
   const wonTotal = claims.filter((c) => c.appeal && c.appeal.status === "Won").reduce((s, c) => s + c.variance, 0);
 
@@ -7399,14 +7556,21 @@ td.r .ecell{justify-content:flex-end}
 .drs.narrow{grid-template-columns:440px minmax(0,1fr) minmax(0,1.15fr)}
 .drs>.drs-eob,.drs>.drs-calc{min-width:0;overflow:hidden;transition:opacity .28s ease .1s}.drs.entering>.drs-eob,.drs.entering>.drs-calc{opacity:0}.drs.leaving>.drs-eob,.drs.leaving>.drs-calc{opacity:0;transition-delay:0s;transition-duration:.15s}
 @media (prefers-reduced-motion:reduce){.pb-body.anim,.pb-body.anim>*,.drs,.drs>*{transition:none}}
-.dr-rp{margin:0 0 4px}.dr-ro.dr-ro{flex-direction:column;gap:6px}.dr-ro-l{display:flex;align-items:flex-start;gap:10px;cursor:pointer}.app .dr-edit{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;margin-left:26px}.dr-ro.dr-ro-own{flex-direction:row;align-items:flex-start}.dr-ro-own .dr-rt{width:100%}.dr-own-ft{display:flex;align-items:center;gap:8px}.dr-own-ft .link{white-space:nowrap}.dr-own-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px}.dr-own-h .link{white-space:nowrap}.dr-ro-own,.dr-ro-own .dr-rt,.dr-ro-own .dr-own-ex{min-width:0;max-width:100%;box-sizing:border-box}.dr-ro-own .dr-pl .dsf.grow{flex:1 1 0;width:0;min-width:0}.dr-ro-own .dr-pl .dsf-box{min-width:0}.dr-ro-own .dr-pl select{width:100%;min-width:0}.dr-ro-own .dr-pl .dr-u{width:48px}.dr-ro-own .dr-pl{gap:4px}.dr-ro-own .dr-pl .dsf-box select{padding-right:22px;font-size:13px}.dr-own-ex{display:flex;flex-direction:column;gap:8px}.dr-pl{display:flex;align-items:center;gap:6px}.dr-pl .dsf.grow{flex:1;min-width:0}.dr-pl .dr-u{width:56px;flex:none}.dr-pl .dr-u input{text-align:right}.dr-cq{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg1)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.dr-rp{margin:0 0 4px}.pv-test{margin-top:20px;padding-top:16px;border-top:1px solid var(--bs);display:flex;flex-direction:column;gap:10px}.pv-test-h{font-size:15px;font-weight:600;color:var(--fg1)}.dr-ro.dr-ro{flex-direction:column;gap:6px}.dr-ro-l{display:flex;align-items:flex-start;gap:10px;cursor:pointer}.app .dr-edit{display:inline-flex;align-items:center;gap:6px;align-self:flex-start;margin-left:26px}.dr-ro.dr-ro-own{flex-direction:row;align-items:flex-start}.dr-ro-own .dr-rt{width:100%}.dr-own-ft{display:flex;align-items:center;gap:8px}.dr-own-ft .link{white-space:nowrap}.dr-own-hl{display:inline-flex;align-items:center;gap:10px}.dr-ro-own{cursor:pointer}.dr-own-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px}.dr-own-h .link{white-space:nowrap}.dr-ro-own,.dr-ro-own .dr-rt,.dr-ro-own .dr-own-ex{min-width:0;max-width:100%;box-sizing:border-box}.dr-ro-own .dr-pl .dsf.grow{flex:1 1 0;width:0;min-width:0}.dr-ro-own .dr-pl .dsf-box{min-width:0}.dr-ro-own .dr-pl select{width:100%;min-width:0}.dr-ro-own .dr-pl .dr-u{width:48px}.dr-ro-own .dr-pl{gap:4px}.dr-ro-own .dr-pl .dsf-box select{padding-right:22px;font-size:13px}.dr-own-ex{display:flex;flex-direction:column;gap:8px}.dr-pl{display:flex;align-items:center;gap:6px}.dr-pl .dsf.grow{flex:1;min-width:0}.dr-pl .dr-u{width:56px;flex:none}.dr-pl .dr-u input{text-align:right}.dr-cq{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--fg1)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 .dr-rad{border:0;margin:0;padding:0;min-width:0;display:flex;flex-direction:column;gap:6px}.dr-rad legend{margin-bottom:4px}
 .dr-ro{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--bs);border-radius:8px;cursor:pointer;background:var(--base)}.dr-ro.on{border-color:var(--accent);background:var(--accent-sub-h)}.dr-ro input{margin-top:3px}
 .dr-rt{display:flex;flex-direction:column;gap:2px;min-width:0}.dr-own{font-weight:400;color:var(--fg2)}
 .bd-ph[hidden]{display:none}
 .drv-verdict{font-size:12px;font-weight:600;border-radius:var(--r-full);padding:2px 10px}.drv-verdict.bad{background:#fbe9e7;color:#b52b2b}.drv-verdict.ok{background:#e6f4ea;color:#2a7d4b}.drv-verdict.over{background:#fdf5e7;color:#9a5a17}
 .xl-t tr.xl-cut td:not(.xl-c0){color:var(--fg3)}.xl-t td.res{text-align:left;font-family:"Geist",sans-serif;color:var(--fg2);white-space:normal;min-width:110px;line-height:1.35}
-.xbook{flex:1;min-height:0;display:flex;flex-direction:column}.ai-sum{flex:none;margin:10px 12px;padding:10px 12px;border-radius:8px;background:#f1f3fe;display:flex;flex-direction:column;gap:4px}.ai-sum-k{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#1132ee}.ai-sum-t{font-size:13px;line-height:1.5;color:var(--fg1)}.xb-summary td:nth-child(2),.xb-summary td:nth-child(3){white-space:normal;line-height:1.35;min-width:120px;max-width:200px;vertical-align:top;padding-top:6px;padding-bottom:6px}.xbook .xl-h{max-width:130px}.xbook .xl-wrap{flex:1;min-height:0;overflow:auto;background:#fff}
+.xbook{flex:1;min-height:0;display:flex;flex-direction:column}.ttip{position:relative;display:inline-block;outline:0}.ttip-n{text-decoration:underline dotted;text-decoration-color:var(--fg3);text-underline-offset:4px;cursor:help}
+.ttip-b{display:flex;position:fixed;z-index:300;width:300px;flex-direction:column;gap:2px;padding:10px 12px;border-radius:8px;background:#1f1f1f;color:#fff;font-size:13px;font-weight:400;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,.18);white-space:normal}
+.ttip-b .muted{color:#bdbdbd}
+.xg td{white-space:nowrap}.xg-tag{margin-left:8px;display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--r-full);background:#ecebfb;color:#1132ee;font-size:11px;font-weight:600;vertical-align:middle}.dr-testing{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:8px;background:#f1f3fe}.xg td.xg-title{background:#fff;font-weight:600;color:#1f1f1f;padding-top:10px;font-family:'Geist',sans-serif}.xg td.xg-note{font-family:'Geist',sans-serif}.xg td.xg-note{color:#737373;font-style:italic}
+.xg td.xg-h{background:#fafafa;font-weight:600;color:#1f1f1f;font-family:'Geist',sans-serif;white-space:normal;line-height:1.25;vertical-align:bottom;min-width:64px}
+.xg td.xg-tot{font-weight:700;border-top:1.5px solid #1f1f1f;background:#fbfbfb}.xg td.neg{color:#c62828}.xg td.b{font-weight:700}.xg td.sel{box-shadow:inset 0 0 0 2px #1a7f37}
+.xg tr.xg-final td{background:#eef6ef}.drs-calc{position:relative}
+.ai-sum{flex:none;margin:10px 12px;padding:10px 12px;border-radius:8px;background:#f1f3fe;display:flex;flex-direction:column;gap:4px}.ai-sum-k{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#1132ee}.ai-sum-t{font-size:13px;line-height:1.5;color:var(--fg1)}.xb-summary td:nth-child(2),.xb-summary td:nth-child(3){white-space:normal;line-height:1.35;min-width:120px;max-width:200px;vertical-align:top;padding-top:6px;padding-bottom:6px}.xbook .xl-h{max-width:130px}.xbook .xl-wrap{flex:1;min-height:0;overflow:auto;background:#fff}
 .xbook .xl-t td.sel{box-shadow:inset 0 0 0 2px #1a7f37;background:#fff}.xbook .xl-t td.r{text-align:right}.xl-off td{background:#f3f3f3;color:#737373}.xl-mut td{color:#737373}
 .app .xl-link{border:0;background:transparent;padding:0;font:inherit;color:#1132ee;text-decoration:underline;text-underline-offset:2px;cursor:pointer;text-align:left}
 .xl-tabs{flex:none;display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-top:1px solid #d9d9d9;background:#f3f3f3;height:34px}
@@ -7520,6 +7684,11 @@ td.r .ecell{justify-content:flex-end}
 .pb-ch{display:flex;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid var(--bs);flex-wrap:wrap}
 .pb-title{flex:1 1 220px;min-width:160px;border:0;outline:0;font:inherit;font-size:18px;color:var(--fg1);background:transparent;padding:4px 0}.pb-title::placeholder{color:var(--fg3)}
 .pb-sec{border-bottom:1px solid rgba(0,0,0,.06)}.pb-sec:last-child{border-bottom:0}
+.pb-card.one{border:0;background:transparent;box-shadow:none;padding:0;display:flex;flex-direction:column;gap:16px;overflow:visible}
+.pb-card.one>.pb-sec{border:1px solid var(--bs);border-radius:16px;background:var(--base)}
+.app .pb-card.one .pb-sh{height:56px;font-size:16px;padding:0 20px 0 16px}
+.pb-card.one .pb-in{padding:0 20px 20px 40px}
+.pb-one-bar{display:flex;justify-content:flex-end}.bd-main.pb-main{background:var(--base);padding:16px 20px;gap:12px}.pb-card.one{gap:12px}
 .app .pb-sh{display:flex;align-items:center;gap:8px;width:100%;height:46px;padding:0 16px 0 10px;border:0;background:transparent;font-size:15px;font-weight:500;color:var(--fg1);text-align:left}
 .pb-in{padding:0 20px 18px 34px}
 .fxg.pb-g3{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -7563,6 +7732,11 @@ td.r .ecell{justify-content:flex-end}
 .pdt-pl{display:flex;flex-direction:column;gap:4px;margin:0;padding:16px 18px}.pdt-pl dt,.pdt-last dt{color:var(--fg3);font-size:13px;margin-top:10px}.pdt-pl dd,.pdt-last dd{margin:4px 0 0;color:var(--fg1)}
 .pdt-last{border-top:1px solid var(--bs);margin:4px 18px 18px;padding-top:6px}
 .pdt-st{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px 0 10px;border:1px solid var(--bs);border-radius:var(--r-full);color:var(--fg1)}.pdt-st.on svg:first-child{color:#2a7d4b}.pdt-st select{border:0;background:transparent;font:inherit;appearance:none;-webkit-appearance:none;padding:0 2px;cursor:pointer}
+.cl-alloc{margin:6px 0 4px}
+.app .alloc-i{display:inline-grid;place-items:center;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:transparent;color:#737373;cursor:pointer;vertical-align:middle}.app .alloc-i:hover{background:rgba(0,0,0,.06);color:#1f1f1f}.app .alloc-i.gear{width:28px;height:28px;border-radius:6px;color:#454545}
+.alloc-pop{position:fixed;z-index:320;width:440px;background:var(--base);border:1px solid rgba(0,0,0,.1);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.16);padding:14px;display:flex;flex-direction:column;gap:10px;text-align:left;font-weight:400;white-space:normal}
+.alloc-t{width:100%;border-collapse:collapse;font-size:12px}.alloc-t th,.alloc-t td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--bs);vertical-align:top;color:var(--fg1)}.alloc-t th{background:#fafafa;font-weight:600}
+.xl-alloc{margin-left:auto;align-self:center;display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#454545}
 .trc{border:1px solid var(--bs);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;margin:10px 0}.trc-r{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.trc-r.off{opacity:.55}.trc-t{border-top:1px solid var(--bs);padding-top:6px;font-weight:600}.trc .ch-pri{display:inline-grid;vertical-align:middle;margin-right:4px}.trc-r>span:first-child{min-width:0}
 .au{display:flex;flex-direction:column;min-height:100%}
 .au-top{display:flex;align-items:center;gap:12px;padding:0 12px 0 16px;border-bottom:1px solid var(--bs);height:48px;flex:none;position:sticky;top:0;background:var(--base);z-index:3}
