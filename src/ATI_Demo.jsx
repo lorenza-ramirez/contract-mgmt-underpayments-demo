@@ -2488,7 +2488,7 @@ const CT_CELLS = {
 const xlAuto = (ws, aoa) => { ws["!cols"] = (aoa[0] || []).map((_, i) => ({ wch: Math.min(60, Math.max(10, ...aoa.map((r) => String(r[i] == null ? "" : r[i]).length + 2))) })); return ws; };
 const xlSheet = (aoa) => xlAuto(XLSX.utils.aoa_to_sheet(aoa), aoa);
 /* Charge master (billable rate per CPT) for Ridgeline PT. Illustrative prices, the same ones used as billed charges on claims. */
-const CHARGE_MASTER = { "97010": 25, "97032": 45, "97035": 40, "97110": 85, "97112": 90, "97116": 80, "97140": 80, "97161": 210, "97162": 230, "97163": 250, "97164": 140, "97530": 95, "97545": 300, "97546": 120, "97750": 400 };
+const CHARGE_MASTER = { "97010": 25, "97032": 45, "97035": 40, "97110": 85, "97112": 90, "97116": 80, "97140": 110, "97161": 210, "97162": 230, "97163": 250, "97164": 140, "97530": 95, "97545": 300, "97546": 120, "97750": 400 };
 const billableOf = (cpt) => (CHARGE_MASTER[cpt] != null ? CHARGE_MASTER[cpt] : null);
 const rateRate = (r) => (r.method === "per_visit" ? r.flat : r.base != null ? r.base : r.flat);
 function ratesAoa(list, ruleOn, withContract) {
@@ -3554,7 +3554,7 @@ function DryRunPanel({ rule, contract, isProv, noun }) {
    w/ excel output. Can choose a sample EOB. Can choose existing claim." and "Show Excel output").
    In the meeting: test a provision, pull in a remittance, show the EOB (charges, payments, adjustments) on the left and an
    Excel-style calculation sheet on the right. Sample EOBs follow the six Notion scenarios; their paid amounts are illustrative. ---------- */
-const EOB_CHARGE = { "97110": 85, "97112": 90, "97140": 80, "97530": 95, "97010": 25, "97161": 210, "97750": 400, "97545": 300, "97546": 120 };
+const EOB_CHARGE = { "97110": 85, "97112": 90, "97140": 110, "97530": 95, "97010": 25, "97161": 210, "97750": 400, "97545": 300, "97546": 120 };
 const SAMPLE_EOB_SPEC = {
   granite: { n: 1, lines: [["97110", 2], ["97112", 1], ["97140", 1]], per: 40, paid: 100, note: "Scenario 1 test claim at $40 a unit" },
   bayview: { n: 2, lines: [["97110", 2], ["97112", 1], ["97140", 1], ["97010", 1]], paid: 120, note: "Scenario 2 claim" },
@@ -3607,7 +3607,8 @@ function chainForSheet(rules, c, eob) {
   const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan && (!x.cpt || x.cpt === "All PT codes" || x.cpt === "n/a"));
   let uid = 0;
   const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ uid: uid++, li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
-  let st = { units, visit: flatRow ? flatRow.flat : null, extra: 0 };
+  const onlyCarve = carveOnly(rules, c, d);
+  let st = { units, visit: onlyCarve ? 0 : flatRow ? flatRow.flat : null, extra: 0 };
   const lineAmts = (s) => d.lines.map((_, li) => (s.visit != null ? null : r2(s.units.filter((u) => u.li === li).reduce((a, u) => a + u.rate, 0))));
   const total = (s) => r2((s.visit != null ? s.visit : s.units.reduce((a, u) => a + u.rate, 0)) + s.extra);
   const start = { lines: lineAmts(st), total: total(st), visit: st.visit };
@@ -3617,6 +3618,7 @@ function chainForSheet(rules, c, eob) {
     const met = !checks.length || (r.match === "ALL" ? checks.every((k) => k.ok) : checks.some((k) => k.ok));
     const inDates = (!r.start || d.dos >= r.start) && (!r.end || d.dos <= r.end);
     if (met && !inDates) return { r, met: false, checks, why: `Not in effect on ${ctDate(d.dos)} (effective ${r.start ? ctDate(r.start) : "contract start"} to ${r.end ? ctDate(r.end) : "contract end"})` };
+    if (met && onlyCarve && r.calc.kind === "flat") return { r, met: false, checks, why: NO_VISIT_WHY };
     if (!met) return { r, met, checks };
     const prevSt = st; const out = applyStep(st, r, d); st = out.s;
     return { r, met, checks, how: out.how, lines: lineAmts(st), total: total(st), extra: st.extra, visit: st.visit, before: total(prevSt), ub: prevSt.units.map((u) => ({ ...u })), ua: st.units.map((u) => ({ ...u })) };
@@ -6258,10 +6260,18 @@ function AllocInfo({ gear }) {
     </>
   );
 }
+/* carved-out codes are paid on their own: a claim with only carve-out codes gets no visit rate */
+function carveOnly(rules, c, d) {
+  const cc = rules.flatMap((r) => (r.calc.kind === "carve2" ? ["97545", "97546"] : r.calc.kind === "carve" ? String((r.conds.find((x) => x.field === "CPT code") || {}).value || "97750").split(/,\s*/) : []));
+  const hasVisit = (c.rows || []).some((x) => x.method === "per_visit" && (!x.cpt || x.cpt === "All PT codes" || x.cpt === "n/a")) || rules.some((r) => r.calc.kind === "flat");
+  return hasVisit && cc.length > 0 && d.lines.length > 0 && d.lines.every((l) => cc.includes(l.cpt));
+}
+const NO_VISIT_WHY = "No standard visit codes on this claim, so the visit rate does not apply";
 function runChain(rules, c, d) {
   const flatRow = (c.rows || []).find((x) => x.method === "per_visit" && x.plan === d.plan && (!x.cpt || x.cpt === "All PT codes" || x.cpt === "n/a"));
   const units = d.lines.flatMap((l, li) => Array.from({ length: l.units }, () => ({ li, cpt: l.cpt, rate: lineRate(c, d, l.cpt) || 0, billed: l.billed / l.units })));
-  let st = { units, visit: flatRow ? flatRow.flat : null, extra: 0 };
+  const onlyCarve = carveOnly(rules, c, d);
+  let st = { units, visit: onlyCarve ? 0 : flatRow ? flatRow.flat : null, extra: 0 };
   const total = (s) => r2((s.visit != null ? s.visit : s.units.reduce((a, u) => a + u.rate, 0)) + s.extra);
   const start = total(st);
   const steps = rules.map((r) => {
@@ -6269,6 +6279,7 @@ function runChain(rules, c, d) {
     const met0 = !conds.length || (r.match === "ALL" ? conds.every((x) => condMet(x, d)) : conds.some((x) => condMet(x, d)));
     const inDates = (!r.start || d.dos >= r.start) && (!r.end || d.dos <= r.end);
     if (!met0 || !inDates) return { r, met: false, why: !met0 ? "Conditions not met" : "Not in effect on this date of service" };
+    if (onlyCarve && r.calc.kind === "flat") return { r, met: false, why: NO_VISIT_WHY };
     const before = total(st); const out = applyStep(st, r, d); st = out.s;
     return { r, met: true, before, after: total(st), how: out.how };
   });
